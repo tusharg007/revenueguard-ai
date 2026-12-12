@@ -120,25 +120,29 @@ Render's free service may cold-start; allow roughly 15–30 seconds on the first
 
 ## Evaluation evidence
 
-Offline evaluation uses 523 held-out synthetic events committed with the repository. These results are separate from the small live demo sample shown in the dashboard.
+Offline evaluation uses 523 synthetic events committed with the repository.
+
+> **Correction (December 2026):** earlier figures (80.2% precision, 80.5% recall, +9.9 points lift) are withdrawn. Training shared a random seed with this batch, so 210 of the 523 events had also been used for training or model selection. The model below was retrained on a separate seed, and training now stops if the two sets overlap (`data/split_check.py`).
 
 | Metric | Result |
 |---|---:|
-| Precision | **80.2%** |
-| Recall | **80.5%** |
-| F1 score | **80.3%** |
-| Treatment recovery rate | **47.5%** (122 cases) |
+| AUC-ROC | **0.78** |
+| Precision | **74.5%** |
+| Recall | **73.2%** |
+| F1 score | **73.8%** (marking every event recoverable would score 70.9%) |
+| Treatment recovery rate | 44.3% (122 cases) |
 | Control recovery rate | 37.7% (401 cases) |
-| Absolute lift | **+9.9 percentage points** |
-| Relative lift | **+26.3%** |
-| One-sided p-value | **0.025** |
-| Sample-ratio-mismatch check | **Pass** (χ² 3.62, p 0.057) |
+| Absolute lift | +6.6 percentage points (95% interval -3.4 to +16.6) |
+| One-sided p-value | 0.095, **not statistically significant** |
+| Sample-ratio-mismatch check | Pass (chi-square 3.62, p 0.057) |
+
+Labels and recovery outcomes are simulated by the data generator, so these numbers show how well the model recovers the generator's rules, not real payment behaviour.
 
 Reproducible artifacts:
 
 - [Evaluation summary](evals/results/summary.json)
 - [Per-case results](evals/results/rows.json)
-- [Held-out event batch](data/test_batch.json)
+- [Evaluation event batch](data/test_batch.json)
 - [Trained model artifacts](models)
 
 ## Technology
@@ -290,7 +294,7 @@ Enable the **payment.failed** event and use the same signing secret as **RAZORPA
 ## Repository map
 
     backend/                 FastAPI, agent graph, policies, worker, integrations
-    data/                    Synthetic generator and held-out event batch
+    data/                    Synthetic generator and evaluation event batch
     demo/                    Automated capture, composition, validation and film manifest
     evals/                   Batch evaluator and committed results
     frontend/                Next.js operations dashboard
@@ -315,7 +319,7 @@ The published [4:04 product film](https://www.youtube.com/watch?v=LvwdreXkLb4) i
 | 02:19 | Deterministic policy | The proposed action passes through explicit policy checks. | Model output alone cannot authorize execution. |
 | 02:31 | Human approval | A ₹75,000 case enters PENDING, is approved in the UI, persists its history, and resumes in the worker. | High-value actions retain human control; approval still cannot bypass an open circuit. |
 | 03:04 | Razorpay integration | The app creates a real Razorpay test-mode order, then separately demonstrates invalid-signature rejection, valid signed intake, and duplicate suppression using a labelled local replay. | The integration uses real test APIs and the actual webhook verification/idempotency path without making a charge. |
-| 03:30 | Experiments | The live experiment view transitions to the committed held-out evaluation. | RevenueGuard is judged against a baseline with lift, significance, and experiment-integrity checks. |
+| 03:30 | Experiments | The live experiment view transitions to the committed offline evaluation (figures shown in the video are withdrawn; see the correction above). | RevenueGuard is judged against a baseline with lift, significance, and experiment-integrity checks. |
 | 03:59 | Close | Explainable AI, deterministic safety, and measurable recovery are restated. | The product's value and trust model resolve into one message. |
 
 ### How the film was produced

@@ -1,0 +1,34 @@
+name: Retrain and evaluate
+
+on:
+  push:
+    branches: [fix/eval-split]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  retrain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+      - name: Retrain
+        run: set -o pipefail; python -m backend.ml.train_model | tee train.log
+      - name: Evaluate on the committed 523-event batch
+        run: set -o pipefail; python -m evals.batch_runner | tee eval.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retrain-results
+          path: |
+            models/
+            evals/results/
+            train.log
+            eval.log

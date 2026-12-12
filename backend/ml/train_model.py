@@ -18,7 +18,7 @@ from backend.ml.feature_engineering import (
     fit_label_encoders,
     get_feature_names,
 )
-from data.generator import SyntheticDataGenerator
+from data.split_check import count_overlap, load_eval_batch, training_split
 
 
 MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
@@ -66,8 +66,10 @@ def _shap_values(explainer: Any, row: np.ndarray) -> np.ndarray:
 
 
 def main() -> None:
-    generator = SyntheticDataGenerator(num_events=2000)
-    train_events, test_events = generator.generate_for_training()
+    train_events, test_events = training_split()
+    leaked = count_overlap(train_events + test_events, load_eval_batch())
+    if leaked:
+        raise SystemExit(f"{leaked} evaluation events are also in the training data; aborting.")
     feature_names = get_feature_names()
     label_encoders = fit_label_encoders(train_events)
 

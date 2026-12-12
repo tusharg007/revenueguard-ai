@@ -13,7 +13,7 @@
 | **MVP** | Diagnose failure → recommend action → apply deterministic policy → request approval when needed → measure outcome |
 | **Primary metric** | Recovery rate versus a fixed-retry baseline |
 | **Guardrail** | Zero policy-violating automated actions |
-| **Evidence** | 523-event held-out offline synthetic evaluation; deployed product and a separate Razorpay test-mode demo |
+| **Evidence** | 523-event offline synthetic evaluation; deployed product and a separate Razorpay test-mode demo |
 
 ## 1. User & Problem
 
@@ -142,9 +142,9 @@ Report live operational metrics separately from offline evaluation. A scheduled 
 
 **Treatment:** RevenueGuard's decision workflow in the offline simulator, using ML triage, gateway context, and policy decisions.
 
-The committed [evaluation summary](../evals/results/summary.json) covers **523 held-out synthetic events**. Simulated recovery outcomes are 151/401 for control (**37.7%**) and 58/122 for treatment (**47.5%**): **+9.9 percentage points** absolute lift, or **+26.3%** relative lift. The one-sided p-value is approximately **0.025**, and the sample-ratio-mismatch check passes its configured threshold. Triage F1 is **80.3%**.
+> **Correction (December 2026):** earlier figures are withdrawn because training shared a random seed with this batch. After retraining on a separate seed, simulated recovery is 151/401 for control (**37.7%**) and 54/122 for treatment (**44.3%**): **+6.6 percentage points**, one-sided p-value **0.095**, which is **not statistically significant**. Triage precision is **74.5%**, recall **73.2%**, F1 **73.8%** and AUC-ROC **0.78**.
 
-**Evidence boundary:** This is an **OFFLINE SYNTHETIC evaluation** with simulated recovery outcomes. It does not demonstrate production payment recovery or end-to-end live LLM uplift. The two-sided 95% interval in the artifact crosses zero, so the one-sided result should not be described as two-sided 95% significance. A real merchant rollout would require production instrumentation, risk review, and a prospective experiment.
+**Evidence boundary:** This is an **OFFLINE SYNTHETIC evaluation** with simulated recovery outcomes. It does not demonstrate production payment recovery or end-to-end live LLM uplift. A real merchant rollout would require production instrumentation, risk review, and a prospective experiment.
 
 ## 10. What I Would Test Next
 
@@ -166,7 +166,7 @@ The build followed a product-to-evidence loop:
 4. **Manual code review:** check payment integration boundaries, persistence, idempotency, approval paths, and product claims against code.
 5. **Tests:** exercise API and worker behavior; inspect representative cases, approval transitions, and evaluation artifacts.
 6. **Deployment:** connect the Next.js frontend, FastAPI backend, data services, and Razorpay test-mode configuration.
-7. **Measurement:** compare baseline and treatment on held-out synthetic data, with the result labelled as such.
+7. **Measurement:** compare baseline and treatment on synthetic data kept separate from training, with the result labelled as such.
 8. **Iteration:** use failure states and evidence gaps to improve the product, safeguards, documentation, and demo.
 
 AI accelerated drafts and implementation options. The product judgments required my own reasoning: selecting the operations problem, deciding which actions needed blocking or review, choosing the prototype approval rule, defining meaningful evaluation metrics, and keeping synthetic lift distinct from production impact.
