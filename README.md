@@ -122,7 +122,21 @@ Render's free service may cold-start; allow roughly 15–30 seconds on the first
 
 Offline evaluation uses 523 synthetic events committed with the repository.
 
-> **Correction (December 2026):** the earlier precision, recall, F1 and recovery-lift figures are withdrawn. The training data was generated with the same random seed as this evaluation batch, so 210 of the 523 events had also been used for training or model selection. Training now uses its own seed and stops if the two sets overlap (`data/split_check.py`, `tests/test_data_split.py`). Figures will be republished after the model is retrained.
+> **Correction (December 2026):** earlier figures (80.2% precision, 80.5% recall, +9.9 points lift) are withdrawn. Training shared a random seed with this batch, so 210 of the 523 events had also been used for training or model selection. The model below was retrained on a separate seed, and training now stops if the two sets overlap (`data/split_check.py`).
+
+| Metric | Result |
+|---|---:|
+| AUC-ROC | **0.78** |
+| Precision | **74.5%** |
+| Recall | **73.2%** |
+| F1 score | **73.8%** (marking every event recoverable would score 70.9%) |
+| Treatment recovery rate | 44.3% (122 cases) |
+| Control recovery rate | 37.7% (401 cases) |
+| Absolute lift | +6.6 percentage points (95% interval -3.4 to +16.6) |
+| One-sided p-value | 0.095, **not statistically significant** |
+| Sample-ratio-mismatch check | Pass (chi-square 3.62, p 0.057) |
+
+Labels and recovery outcomes are simulated by the data generator, so these numbers show how well the model recovers the generator's rules, not real payment behaviour.
 
 Reproducible artifacts:
 

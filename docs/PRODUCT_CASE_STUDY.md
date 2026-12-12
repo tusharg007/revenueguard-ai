@@ -13,7 +13,7 @@
 | **MVP** | Diagnose failure → recommend action → apply deterministic policy → request approval when needed → measure outcome |
 | **Primary metric** | Recovery rate versus a fixed-retry baseline |
 | **Guardrail** | Zero policy-violating automated actions |
-| **Evidence** | 523-event offline synthetic evaluation (being re-run after a data-split fix); deployed product and a separate Razorpay test-mode demo |
+| **Evidence** | 523-event offline synthetic evaluation; deployed product and a separate Razorpay test-mode demo |
 
 ## 1. User & Problem
 
@@ -142,7 +142,7 @@ Report live operational metrics separately from offline evaluation. A scheduled 
 
 **Treatment:** RevenueGuard's decision workflow in the offline simulator, using ML triage, gateway context, and policy decisions.
 
-> **Correction (December 2026):** the earlier recovery-lift, p-value and F1 figures are withdrawn. The training data shared a random seed with the 523-event evaluation batch, so 210 of those events had also been used for training or model selection. They will be republished after retraining on a separate seed.
+> **Correction (December 2026):** earlier figures are withdrawn because training shared a random seed with this batch. After retraining on a separate seed, simulated recovery is 151/401 for control (**37.7%**) and 54/122 for treatment (**44.3%**): **+6.6 percentage points**, one-sided p-value **0.095**, which is **not statistically significant**. Triage precision is **74.5%**, recall **73.2%**, F1 **73.8%** and AUC-ROC **0.78**.
 
 **Evidence boundary:** This is an **OFFLINE SYNTHETIC evaluation** with simulated recovery outcomes. It does not demonstrate production payment recovery or end-to-end live LLM uplift. A real merchant rollout would require production instrumentation, risk review, and a prospective experiment.
 
