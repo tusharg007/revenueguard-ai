@@ -1,3 +1,5 @@
+from backend.gateway_health.aggregator import GatewayHealthAggregator, bank_name
+from backend.gateway_health.circuit_breaker import GatewayCircuitBreaker
 from backend.history import refresh_history
 import json
 import logging
@@ -184,6 +186,8 @@ async def handle_razorpay_webhook(
             if redis_client is not None:
                 await redis_client.aclose()
 
+    await db.commit()
+    await telemetry(request, payment_entity, event_type)
     return {"ok": True}
 
 
@@ -196,3 +200,32 @@ async def trace(order_id: str, db: AsyncSession = Depends(get_db)):
                 duplicates=event.duplicate_count if event else 0,
                 caseId=case.case_id if case else None,
                 recoveryStarted=bool(case and case.status != "detected"))
+
+
+async def telemetry(request, payment, event_type):
+    redis = getattr(request.app.state, "redis", None)
+    if redis is None or not payment.get("method") or event_type not in {
+        "payment.failed", "payment.captured", "order.paid", "payment_link.paid"
+    }:
+        return
+    bank = bank_name(payment.get("bank"))
+    rail = payment["method"].lower()
+    success = event_type != "payment.failed"
+    reason = payment.get("error_reason") or ""
+    outcome = "success"
+    if not success:
+        from backend.integrations.normalizer import _classify_failure
+        category = _classify_failure(payment.get("error_source"), reason)
+        outcome = "technical_decline" if category.value == "systemic" else "business_decline"
+        if "timeout" in reason:
+            outcome = "timeout"
+    try:
+        if success and not await redis.set("gw:paid:" + payment["id"], "1", nx=True, ex=86400):
+            return
+        agg = GatewayHealthAggregator(redis)
+        await agg.record_outcome(bank, rail, outcome)
+        breaker = GatewayCircuitBreaker(redis)
+        await breaker.record_probe_result(bank, rail, success)
+        await breaker.evaluate(bank, rail, await agg.get_stats(bank, rail))
+    except Exception:
+        logger.warning("Gateway telemetry unavailable")

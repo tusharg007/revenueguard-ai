@@ -8,6 +8,12 @@ from typing import Any
 OUTCOMES = ("success", "technical_decline", "business_decline", "timeout")
 
 
+def bank_name(value):
+    name = str(value or "unknown").strip()
+    return {"SBIN": "SBI", "SBI": "SBI", "HDFC": "HDFC", "ICIC": "ICICI",
+            "UTIB": "Axis", "AXIS": "Axis"}.get(name.upper(), name)
+
+
 class GatewayHealthAggregator:
     """Redis sliding-window aggregator for bank/rail payment health."""
 
@@ -20,6 +26,8 @@ class GatewayHealthAggregator:
         if outcome not in OUTCOMES:
             raise ValueError(f"Unsupported gateway outcome: {outcome}")
 
+        bank, rail = bank_name(bank), rail.lower()
+        await self.redis_client.sadd("gw:seen", f"{bank}:{rail}")
         now = time.time()
         member = f"{now:.6f}:{uuid.uuid4()}"
         for window in self.windows:
@@ -51,10 +59,13 @@ class GatewayHealthAggregator:
 
     async def get_all_banks_health(self) -> list[dict]:
         stats = []
-        async for key in self.redis_client.scan_iter(match="gw:*:*:15m:success"):
-            bank, rail = self._parse_success_key(key)
-            if bank and rail:
-                stats.append(await self.get_stats(bank, rail, window_minutes=15))
+        for pair in await self.redis_client.smembers("gw:seen"):
+            if isinstance(pair, bytes):
+                pair = pair.decode()
+            bank, rail = pair.rsplit(":", 1)
+            item = await self.get_stats(bank, rail)
+            if item["sample_size"]:
+                stats.append(item)
         return stats
 
     async def _cleanup_window(self, bank: str, rail: str, window_minutes: int) -> None:
@@ -74,11 +85,3 @@ class GatewayHealthAggregator:
     def _validate_window(cls, window_minutes: int) -> None:
         if window_minutes not in cls.windows:
             raise ValueError(f"Unsupported window: {window_minutes}. Expected one of {list(cls.windows)}")
-
-    @staticmethod
-    def _parse_success_key(key: str | bytes) -> tuple[str | None, str | None]:
-        text = key.decode("utf-8") if isinstance(key, bytes) else key
-        parts = text.split(":")
-        if len(parts) != 5 or parts[0] != "gw" or parts[3] != "15m" or parts[4] != "success":
-            return None, None
-        return parts[1], parts[2]

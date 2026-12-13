@@ -1,3 +1,4 @@
+from backend.gateway_health.aggregator import bank_name
 import hashlib
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -121,7 +122,7 @@ def normalize_razorpay_event(raw_event: dict) -> NormalizedFailureEvent:
         timestamp=datetime.now(timezone.utc),
         metadata={
             "payment_method": (payment_entity.get("method") or "unknown"),
-            "bank_name": (payment_entity.get("bank") or "unknown"),
+            "bank_name": bank_name(payment_entity.get("bank")),
             "card_network": payment_entity.get("network"),
             "wallet": payment_entity.get("wallet"),
             "vpa": payment_entity.get("vpa"),

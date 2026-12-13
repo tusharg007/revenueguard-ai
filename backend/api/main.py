@@ -29,7 +29,7 @@ from backend.db.orm_models import (
     RecoveryCase,
 )
 from backend.experiments.analyzer import ExperimentAnalyzer
-from backend.gateway_health.aggregator import GatewayHealthAggregator
+from backend.gateway_health.aggregator import GatewayHealthAggregator, bank_name
 from backend.gateway_health.circuit_breaker import GatewayCircuitBreaker
 from backend.gateway_health.downtime_monitor import DowntimeMonitor
 from backend.integrations.normalizer import _classify_failure
@@ -396,7 +396,7 @@ async def simulate_outage(body: OutageSimulationRequest) -> dict:
     redis_client = app.state.redis
     if redis_client is None:
         raise HTTPException(status_code=503, detail="Redis is required to simulate an outage")
-    bank = body.bank.strip()
+    bank = bank_name(body.bank)
     rail = body.rail.strip().lower()
     aggregator = GatewayHealthAggregator(redis_client)
     for _ in range(60):

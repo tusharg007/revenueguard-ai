@@ -148,3 +148,13 @@ class Review(unittest.IsolatedAsyncioTestCase):
     async def test_09_health(self):
         main.app.state.redis.get.return_value = None
         self.assertIn("worker_heartbeat", await main.health())
+
+    async def test_10_rail(self):
+        from backend.gateway_health.aggregator import GatewayHealthAggregator
+        redis = AsyncMock()
+        redis.smembers.return_value = {"SBI:upi"}
+        redis.zcard.side_effect = [0,60,0,0]
+        agg = GatewayHealthAggregator(redis)
+        await agg.record_outcome("SBIN", "UPI", "technical_decline")
+        redis.sadd.assert_awaited()
+        self.assertEqual((await agg.get_all_banks_health())[0]["technical_failure_rate"], 1)
