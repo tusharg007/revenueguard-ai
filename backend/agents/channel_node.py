@@ -47,7 +47,9 @@ async def select_channel(state: RecoveryState) -> dict:
         return {"strategy": strategy, "selected_channel": None, "audit_trail": audit}
 
     segment = _bandit.segment_customer(customer)
-    channel = _bandit.select_channel(segment, eligible)
+    bandit = state["case_data"].get("_bandit") or _bandit
+    channel = bandit.select_channel(segment, eligible)
+    strategy["message_content"] = f"Payment reminder via {channel}. Please check your order in the merchant app."
     strategy["channel"] = channel
     strategy["action_type"] = _ACTION_BY_CHANNEL[channel]
     audit = append_audit(
@@ -71,6 +73,6 @@ def _eligible_channels(customer: dict) -> list[str]:
     if customer.get("email"):
         channels.append("email")
     whatsapp_eligible = customer.get("whatsapp_eligible")
-    if customer.get("phone") and whatsapp_eligible is not False:
+    if customer.get("phone") and whatsapp_eligible is True:
         channels.append("whatsapp")
     return channels

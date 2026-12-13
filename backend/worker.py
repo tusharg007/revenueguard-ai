@@ -26,6 +26,7 @@ from backend.db.orm_models import (
     RecoveryApproval,
     RecoveryCase,
 )
+from backend.ml.channel_bandit import ChannelBandit, feedback, load_bandit
 from backend.history import refresh_history
 from backend.models.enums import EventStatus
 from backend.redis_client import create_redis_client
@@ -55,6 +56,8 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> bool | 
             await refresh_history(db, case)
             approval = await _active_approval(case_id, db)
             state = _build_state(case, approval)
+            segment = ("sim:" if state["case_data"]["simulated"] else "real:") + ChannelBandit.segment_customer(case.customer_data)
+            state["case_data"]["_bandit"] = (await load_bandit(db, segment))[0]
             if approval:
                 if case.amount_paise != approval.amount_paise or not approval.proposal:
                     raise ValueError("Approval missing matching proposal")
@@ -125,7 +128,16 @@ async def sweep(redis_client):
             if row.status == "deferred":
                 row.status = "detected"
             elif row.status == "executing":
-                row.status = "timed_out"
+                action = await db.scalar(select(RecoveryActionRecord).filter_by(case_id=row.case_id)
+                                         .order_by(RecoveryActionRecord.created_at.desc()).limit(1))
+                if action and action.status == "scheduled":
+                    action.status = "simulated"
+                    action.output_result = dict(action.output_result, simulated_attempt_at=now.isoformat())
+                    row.due_at = now + timedelta(hours=24)
+                    continue
+                row.status = "review" if action and action.status == "pending" else "timed_out"
+                if row.status == "timed_out":
+                    await feedback(db, row, False)
         await db.commit()
         for row in due:
             if row.status == "detected":

@@ -1,3 +1,4 @@
+from backend.ml.channel_bandit import feedback
 from backend.gateway_health.aggregator import GatewayHealthAggregator, bank_name
 from backend.gateway_health.circuit_breaker import GatewayCircuitBreaker
 from backend.history import refresh_history
@@ -127,6 +128,8 @@ async def handle_razorpay_webhook(
                     async with db.begin_nested():
                         db.add(RecoveryCredit(reference=ref, case_id=case.case_id))
                         await db.flush()
+                        if case.status == "executing":
+                            await feedback(db, case, True)
                         case.status = "recovered"
                         case.recovered_amount_paise = amount
                         case.recovered_at = datetime.now(timezone.utc)

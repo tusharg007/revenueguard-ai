@@ -158,3 +158,7 @@ class Review(unittest.IsolatedAsyncioTestCase):
         await agg.record_outcome("SBIN", "UPI", "technical_decline")
         redis.sadd.assert_awaited()
         self.assertEqual((await agg.get_all_banks_health())[0]["technical_failure_rate"], 1)
+
+    async def test_11_consent(self):
+        from backend.agents.channel_node import _eligible_channels
+        self.assertEqual(_eligible_channels({"phone":"test"}), ["sms"])

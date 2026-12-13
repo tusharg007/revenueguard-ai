@@ -54,7 +54,7 @@ class ChannelBandit:
         explicit_eligibility = customer.get("whatsapp_eligible")
         has_phone = bool(customer.get("phone"))
         eligible_for_whatsapp = (
-            explicit_eligibility if explicit_eligibility is not None else has_phone
+            explicit_eligibility is True and has_phone
         ) and not bool(customer.get("opted_out", False))
         whatsapp_bucket = "wa" if eligible_for_whatsapp else "nowa"
         return f"{language}_{ltv_bucket}_{whatsapp_bucket}"
@@ -70,3 +70,37 @@ class ChannelBandit:
         if not eligible:
             raise ValueError("At least one eligible channel is required")
         return eligible
+
+
+async def load_bandit(db, segment):
+    import json
+    from sqlalchemy import select
+    from backend.db.orm_models import ChannelBanditState
+
+    row = await db.scalar(select(ChannelBanditState).filter_by(segment=segment).with_for_update())
+    bandit = ChannelBandit()
+    counts = json.loads(row.bandit_state) if row else {}
+    for channel, (wins, losses) in counts.items():
+        model = bandit.get_or_create_bandit(segment)
+        model.partial_fit([channel] * (wins + losses), [1] * wins + [0] * losses)
+    return bandit, counts, row
+
+
+async def feedback(db, case, recovered):
+    import json
+    from sqlalchemy import select
+    from backend.db.orm_models import RecoveryActionRecord, ChannelBanditState
+
+    action = await db.scalar(select(RecoveryActionRecord).filter_by(case_id=case.case_id)
+                             .order_by(RecoveryActionRecord.created_at.desc()).limit(1))
+    if not action or not action.action_type.startswith("nudge_") or "reward" in action.output_result:
+        return
+    segment = ("sim:" if case.simulated else "real:") + ChannelBandit.segment_customer(case.customer_data)
+    bandit, counts, row = await load_bandit(db, segment)
+    bandit.update(segment, action.channel, recovered)
+    counts.setdefault(action.channel, [0, 0])[int(not recovered)] += 1
+    if row is None:
+        row = ChannelBanditState(segment=segment)
+        db.add(row)
+    row.bandit_state = json.dumps(counts).encode()
+    action.output_result = dict(action.output_result, reward=int(recovered))
