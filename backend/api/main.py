@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import update, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.events import ConnectionManager, publish_event, relay_redis_events
@@ -21,15 +21,15 @@ from backend.config import get_settings
 from backend.db import database
 from backend.db.database import Base, get_db
 from backend.db.orm_models import (
-    AuditLog,
+    AuditLog, OptOut,
     Experiment,
-    GatewayHealthRecord,
+    GatewayHealthRecord, ChannelBanditState,
     RecoveryActionRecord,
     RecoveryApproval,
     RecoveryCase,
 )
 from backend.experiments.analyzer import ExperimentAnalyzer
-from backend.gateway_health.aggregator import GatewayHealthAggregator
+from backend.gateway_health.aggregator import GatewayHealthAggregator, bank_name
 from backend.gateway_health.circuit_breaker import GatewayCircuitBreaker
 from backend.gateway_health.downtime_monitor import DowntimeMonitor
 from backend.integrations.normalizer import _classify_failure
@@ -40,20 +40,27 @@ from backend.webhooks.razorpay_handler import router as razorpay_router
 from data.generator import SyntheticDataGenerator
 
 
+from backend.api.access import require_operator, operator, limit
+
 connections = ConnectionManager()
 
 
-class ApprovalRequest(BaseModel):
-    approved_by: str = Field(min_length=1, max_length=255)
-
-
 class BatchSimulationRequest(BaseModel):
-    count: int = Field(default=50, ge=1, le=2_000)
+    count: int = Field(default=50, ge=1, le=50)
 
 
 class OutageSimulationRequest(BaseModel):
     bank: str = Field(default="SBI", min_length=1, max_length=50)
     rail: str = Field(default="UPI", min_length=1, max_length=50)
+
+
+async def supervise_worker():
+    from backend.worker import worker_loop
+    while True:
+        try:
+            await worker_loop()
+        except Exception:
+            await asyncio.sleep(10)
 
 
 @asynccontextmanager
@@ -77,17 +84,17 @@ async def lifespan(app: FastAPI):
         socket_connect_timeout=2.0,
         socket_timeout=5.0,
     )
-    try:
-        await candidate.ping()
-    except Exception:
-        await candidate.aclose()
-    else:
-        app.state.redis = candidate
-        app.state.event_listener = asyncio.create_task(relay_redis_events(candidate, connections))
+    app.state.redis = candidate
+    app.state.event_listener = asyncio.create_task(relay_redis_events(candidate, connections))
 
+    worker = asyncio.create_task(supervise_worker()) if get_settings().RUN_WORKER else None
     try:
         yield
     finally:
+        if worker:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
         listener = app.state.event_listener
         if listener is not None:
             listener.cancel()
@@ -102,7 +109,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="RevenueGuard AI", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["https://revenueguard-ai-five.vercel.app", "http://localhost:3000", "http://127.0.0.1:3000"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -113,7 +120,10 @@ app.include_router(checkout_router)
 
 @app.get("/api/health")
 async def health() -> dict:
-    return {"status": "ok", "environment": get_settings().APP_ENV}
+    heartbeat = None
+    with suppress(Exception):
+        heartbeat = await app.state.redis.get("worker:heartbeat")
+    return {"status": "ok", "worker_heartbeat": heartbeat, "environment": get_settings().APP_ENV}
 
 
 @app.get("/api/cases")
@@ -149,7 +159,7 @@ async def list_cases(
 
 
 @app.get("/api/cases/{case_id}")
-async def get_case(case_id: str, db: AsyncSession = Depends(get_db)) -> dict:
+async def get_case(case_id: str, privileged: bool = Depends(operator), db: AsyncSession = Depends(get_db)) -> dict:
     case = await _get_case_or_404(case_id, db)
     actions = (
         await db.execute(
@@ -172,16 +182,21 @@ async def get_case(case_id: str, db: AsyncSession = Depends(get_db)) -> dict:
     ).scalars().all()
     health = await _case_gateway_health(case_id, db)
     timeline = _timeline(case, actions, audits)
+    detail = _case_detail(case)
+    if not privileged:
+        detail.update(customer=dict(name="Masked", email="***", phone="***"),
+                      customer_id="***", merchant_id="***", external_payment_id="***",
+                      external_order_id=None)
     return {
-        "case": _case_detail(case),
+        "case": detail,
         "triage": {
             "recovery_probability": case.recovery_probability,
             "shap_reason_codes": case.shap_reason_codes or [],
         },
         "gateway_health": health,
-        "actions": [_action_dict(action) for action in actions],
-        "audit_trail": [_audit_dict(audit) for audit in audits],
-        "approvals": [_approval_dict(approval) for approval in approvals],
+        "actions": [_action_dict(action) if privileged else dict(_action_dict(action), input_state={}, output_result={}) for action in actions],
+        "audit_trail": [_audit_dict(audit) if privileged else dict(_audit_dict(audit), input_summary="", output_summary="", reasoning="", guardrails_applied=[]) for audit in audits],
+        "approvals": [dict(_approval_dict(approval), approved_by=None) for approval in approvals],
         "timeline": timeline,
     }
 
@@ -189,12 +204,17 @@ async def get_case(case_id: str, db: AsyncSession = Depends(get_db)) -> dict:
 @app.get("/api/metrics")
 async def metrics(db: AsyncSession = Depends(get_db)) -> dict:
     total_events = int((await db.scalar(select(func.count()).select_from(RecoveryCase))) or 0)
+    real_count = await db.scalar(select(func.count()).select_from(RecoveryCase).filter_by(simulated=False))
+    simulated_amount = await db.scalar(select(func.sum(RecoveryCase.recovered_amount_paise))
+                                       .filter_by(simulated=True))
+    outcomes = await db.scalar(select(func.count()).select_from(RecoveryCase)
+                               .filter_by(simulated=False).where(RecoveryCase.status.in_(["timed_out", "recovered"])))
     revenue_at_risk_query = select(func.coalesce(func.sum(RecoveryCase.amount_paise), 0))
     revenue_at_risk = int((await db.scalar(revenue_at_risk_query)) or 0)
     revenue_recovered = int(
         (
             await db.scalar(
-                select(func.coalesce(func.sum(RecoveryCase.recovered_amount_paise), 0))
+                select(func.coalesce(func.sum(RecoveryCase.recovered_amount_paise), 0)).filter_by(simulated=False)
             )
         )
         or 0
@@ -203,7 +223,7 @@ async def metrics(db: AsyncSession = Depends(get_db)) -> dict:
         (
             await db.scalar(
                 select(func.count()).select_from(RecoveryCase).where(
-                    RecoveryCase.status == EventStatus.RECOVERED.value
+                    RecoveryCase.status == EventStatus.RECOVERED.value, RecoveryCase.simulated.is_(False)
                 )
             )
         )
@@ -228,10 +248,13 @@ async def metrics(db: AsyncSession = Depends(get_db)) -> dict:
         for arm, total, recovered in grouped.all()
     }
     return {
+        "channel_feedback": bool(await db.scalar(select(ChannelBanditState.id).limit(1))),
+        "outcome_count": outcomes,
         "total_events": total_events,
         "revenue_at_risk_paise": revenue_at_risk,
         "revenue_recovered_paise": revenue_recovered,
-        "recovery_rate": recovered_cases / total_events if total_events else 0.0,
+        "simulated_recovered_paise": simulated_amount or 0,
+        "recovery_rate": recovered_cases / real_count if real_count else 0.0,
         "by_experiment_arm": by_arm,
     }
 
@@ -241,14 +264,16 @@ async def gateway_health() -> dict:
     redis_client = app.state.redis
     if redis_client is None:
         return {"items": [], "available": False}
-    aggregator = GatewayHealthAggregator(redis_client)
-    circuit_breaker = GatewayCircuitBreaker(redis_client)
-    monitor = DowntimeMonitor(aggregator, circuit_breaker)
-    stats = await aggregator.get_all_banks_health()
-    snapshots = [
-        (await monitor.get_unified_health(item["bank"], item["rail"])).model_dump(mode="json")
-        for item in stats
-    ]
+    snapshots = []
+    try:
+        for simulated in (False, True):
+            aggregator = GatewayHealthAggregator(redis_client, simulated=simulated)
+            monitor = DowntimeMonitor(aggregator, GatewayCircuitBreaker(redis_client, simulated=simulated))
+            for item in await aggregator.get_all_banks_health():
+                snapshot = await monitor.get_unified_health(item["bank"], item["rail"], external=not simulated)
+                snapshots.append(dict(snapshot.model_dump(mode="json"), simulated=simulated))
+    except Exception:
+        return {"items": [], "available": False}
     return {"items": snapshots, "available": True}
 
 
@@ -281,39 +306,69 @@ async def experiment_results(experiment_id: str, db: AsyncSession = Depends(get_
         control_total,
         variant_recovered,
         variant_total,
+        get_settings().EXPERIMENT_VARIANT_PCT,
     )
 
 
-@app.post("/api/approvals/{approval_id}/approve")
+@app.put("/api/opt-outs/{customer_id}", dependencies=[Depends(require_operator)])
+async def opt_out(customer_id: str, db: AsyncSession = Depends(get_db)):
+    await db.merge(OptOut(customer_id=customer_id))
+    return {"opted_out": True}
+
+
+@app.post("/api/approvals/{approval_id}/approve", dependencies=[Depends(require_operator)])
 async def approve(
-    approval_id: str, body: ApprovalRequest, db: AsyncSession = Depends(get_db)
+    approval_id: str, db: AsyncSession = Depends(get_db)
 ) -> dict:
-    approval = await _get_approval_or_404(approval_id, db)
-    if _is_expired(approval.expires_at):
-        raise HTTPException(status_code=409, detail="Approval request has expired")
-    approval.status = "APPROVED"
-    approval.approved_by = body.approved_by
-    approval.approved_at = datetime.now(timezone.utc)
-    approval.decision_channel = "api"
+    return await decide(approval_id, "APPROVED", db)
+
+
+@app.post("/api/approvals/{approval_id}/reject", dependencies=[Depends(require_operator)])
+async def reject(approval_id: str, db: AsyncSession = Depends(get_db)):
+    return await decide(approval_id, "REJECTED", db)
+
+
+async def decide(approval_id, status, db):
+    now = datetime.now(timezone.utc)
+    result = await db.execute(update(RecoveryApproval).where(
+        RecoveryApproval.approval_id == approval_id, RecoveryApproval.status == "PENDING",
+        RecoveryApproval.expires_at > now,
+    ).values(status=status, approved_at=now, approved_by="operator", decision_channel="api")
+        .returning(RecoveryApproval.case_id))
+    cid = result.scalar_one_or_none()
+    if cid is None:
+        raise HTTPException(409, "No active request")
+    changed = await db.execute(update(RecoveryCase).filter_by(case_id=cid, status="escalated")
+                               .values(status="detected" if status == "APPROVED" else "stopped"))
+    if not changed.rowcount:
+        raise HTTPException(409, "Case no longer pending")
+    db.add(AuditLog(case_id=cid, agent_name="operator", step="approval",
+                    input_summary=approval_id, output_summary=status))
     await db.commit()
-    queued = await enqueue_recovery_case(app.state.redis, approval.case_id)
-    return {"approval_id": approval_id, "status": approval.status, "queued": queued}
+    queued = status == "APPROVED" and await enqueue_recovery_case(app.state.redis, cid)
+    return {"approval_id": approval_id, "status": status, "queued": queued}
 
 
-@app.post("/api/approvals/{approval_id}/reject")
-async def reject(approval_id: str, db: AsyncSession = Depends(get_db)) -> dict:
-    approval = await _get_approval_or_404(approval_id, db)
-    approval.status = "REJECTED"
-    approval.approved_at = datetime.now(timezone.utc)
-    approval.decision_channel = "api"
-    return {"approval_id": approval_id, "status": approval.status}
+@app.post("/api/simulate/{case_id}/recovered", dependencies=[Depends(require_operator), Depends(limit)])
+async def simulated_outcome(case_id: str, db: AsyncSession = Depends(get_db)):
+    from backend.ml.channel_bandit import feedback
+    row = await db.scalar(select(RecoveryCase).filter_by(case_id=case_id, simulated=True).with_for_update())
+    if not row or row.status in {"escalated", "stopped", "recovered"}:
+        raise HTTPException(409, "Requires an eligible simulated case")
+    await feedback(db, row, True)
+    row.recovered_amount_paise = row.amount_paise
+    row.recovered_at = datetime.now(timezone.utc)
+    row.status = "recovered"
+    row.due_at = None
+    db.add(AuditLog(case_id=case_id, agent_name="operator", step="simulated_recovery"))
+    return {"simulated": True, "status": row.status}
 
 
-@app.post("/api/simulate/batch")
+@app.post("/api/simulate/batch", dependencies=[Depends(limit)])
 async def simulate_batch(
     body: BatchSimulationRequest, db: AsyncSession = Depends(get_db)
 ) -> dict:
-    events = SyntheticDataGenerator(num_events=body.count).generate_batch()
+    events = SyntheticDataGenerator(seed=uuid4().int, num_events=body.count).generate_batch()
     case_ids = []
     for event in events:
         case_id = f"REC-SIM-{uuid4().hex[:12].upper()}"
@@ -326,6 +381,7 @@ async def simulate_batch(
         db.add(
             RecoveryCase(
                 case_id=case_id,
+                simulated=True,
                 event_type=str(getattr(event["event_type"], "value", event["event_type"])),
                 status=EventStatus.DETECTED.value,
                 external_payment_id=event["razorpay_payment_id"],
@@ -352,19 +408,19 @@ async def simulate_batch(
     return {"created": len(case_ids), "queued": queued, "case_ids": case_ids}
 
 
-@app.post("/api/simulate/outage")
+@app.post("/api/simulate/outage", dependencies=[Depends(require_operator)])
 async def simulate_outage(body: OutageSimulationRequest) -> dict:
     redis_client = app.state.redis
     if redis_client is None:
         raise HTTPException(status_code=503, detail="Redis is required to simulate an outage")
-    bank = body.bank.strip()
+    bank = bank_name(body.bank)
     rail = body.rail.strip().lower()
-    aggregator = GatewayHealthAggregator(redis_client)
+    aggregator = GatewayHealthAggregator(redis_client, simulated=True)
     for _ in range(60):
         await aggregator.record_outcome(bank, rail, "technical_decline")
-    monitor = DowntimeMonitor(aggregator, GatewayCircuitBreaker(redis_client))
-    snapshot = await monitor.get_unified_health(bank, rail)
-    event = {"type": "gateway_outage", "gateway_health": snapshot.model_dump(mode="json")}
+    monitor = DowntimeMonitor(aggregator, GatewayCircuitBreaker(redis_client, simulated=True))
+    snapshot = await monitor.get_unified_health(bank, rail, external=False)
+    event = {"type": "gateway_outage", "gateway_health": dict(snapshot.model_dump(mode="json"), simulated=True)}
     await _emit(event)
     return event
 
@@ -415,17 +471,15 @@ async def _emit(event: dict) -> None:
 
 
 async def _case_gateway_health(case_id: str, db: AsyncSession) -> dict | None:
-    query = select(GatewayHealthRecord).order_by(GatewayHealthRecord.created_at.desc())
-    records = (await db.execute(query)).scalars().all()
-    for record in records:
-        if record.snapshot_data.get("case_id") == case_id:
-            return record.snapshot_data
-    return None
+    return await db.scalar(select(GatewayHealthRecord.snapshot_data)
+                           .filter_by(case_id=case_id)
+                           .order_by(GatewayHealthRecord.created_at.desc()).limit(1))
 
 
 def _case_summary(case: RecoveryCase) -> dict:
     return {
         "case_id": case.case_id,
+        "simulated": case.simulated or case.case_id.startswith("REC-SIM-"),
         "status": case.status,
         "event_type": case.event_type,
         "amount_paise": case.amount_paise,
@@ -491,6 +545,7 @@ def _audit_dict(audit: AuditLog) -> dict:
 
 def _approval_dict(approval: RecoveryApproval) -> dict:
     return {
+        "requested_action": approval.requested_action,
         "approval_id": approval.approval_id,
         "status": approval.status,
         "approved_by": approval.approved_by,

@@ -52,7 +52,7 @@ async def scenarios():
             if existing:
                 continue
             s.add(RecoveryCase(
-                case_id=cid, event_type='payment_failed', external_payment_id='pay_demo_'+key,
+                case_id=cid, simulated=True, event_type='payment_failed', external_payment_id='pay_demo_'+key,
                 amount_paise=amount, failure_category='systemic', failure_source='bank',
                 failure_reason='payment_failed', error_code='GATEWAY_ERROR',
                 customer_id='synthetic_customer_'+key, merchant_id='demo_merchant',

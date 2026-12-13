@@ -23,7 +23,10 @@ async def execute_action(state: RecoveryState) -> dict:
     action_type = ActionType(enum_value(strategy.get("action_type", ActionType.STOP)))
     channel_value = strategy.get("channel") or state.get("selected_channel")
     channel = RecoveryChannel(enum_value(channel_value)) if channel_value else None
-    output, status = await _execute(action_type, case, strategy, channel)
+    if action_type == ActionType.PAYMENT_LINK and not case.get("simulated"):
+        output, status = {}, "pending"
+    else:
+        output, status = await _execute(action_type, case, strategy, channel)
     action_id = str(uuid4())
     recovery_action = RecoveryAction(
         action_id=action_id,
@@ -60,19 +63,23 @@ async def _execute(
     delay = max(0, int(strategy.get("retry_delay_seconds", 0) or 0))
 
     if action_type == ActionType.PAYMENT_LINK:
+        if case.get("simulated"):
+            return {"simulated": True}, "simulated"
         customer = customer_from_case(case)
+        if not customer.get("email") or not customer.get("phone"):
+            return {"missing_contact": True}, "blocked"
         link = await asyncio.to_thread(
             razorpay_client.create_payment_link,
             int(case.get("amount_paise", 0) or 0),
             str(customer.get("name", "Customer")),
-            str(customer.get("email", "unknown@example.com")),
-            str(customer.get("phone", "+910000000000")),
+            customer["email"],
+            customer["phone"],
             "RevenueGuard payment recovery",
             {"case_id": case.get("case_id", "")},
         )
         return {"payment_link": link}, "created"
     if action_type == ActionType.SMART_RETRY:
-        return {"scheduled_for": (now + timedelta(seconds=delay)).isoformat()}, "scheduled"
+        return {"simulated": True, "scheduled_for": (now + timedelta(seconds=delay)).isoformat()}, "scheduled"
     if action_type == ActionType.DEFER:
         return {"deferred_until": (now + timedelta(seconds=delay)).isoformat()}, "deferred"
     if action_type in {
@@ -81,7 +88,7 @@ async def _execute(
         ActionType.NUDGE_WHATSAPP,
     }:
         return {
-            "notification_logged": True,
+            "simulated": True, "notification_logged": True,
             "channel": channel.value if channel else None,
             "message_content": strategy.get("message_content"),
         }, "queued"

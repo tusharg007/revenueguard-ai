@@ -12,6 +12,7 @@ export type CaseStatus =
   | "stopped";
 
 export interface CaseItem {
+  simulated: boolean;
   case_id: string;
   status: CaseStatus;
   event_type: string;
@@ -31,6 +32,7 @@ export interface CasesResponse {
 }
 
 export interface GatewayHealth {
+  simulated?: boolean;
   bank: string;
   rail: string;
   state: "closed" | "open" | "half_open";
@@ -46,6 +48,9 @@ export interface GatewayHealth {
 }
 
 export interface Metrics {
+  simulated_recovered_paise: number;
+  channel_feedback: boolean;
+  outcome_count: number;
   total_events: number;
   revenue_at_risk_paise: number;
   revenue_recovered_paise: number;
@@ -120,7 +125,7 @@ export interface CaseDetail {
   gateway_health: GatewayHealth | null;
   actions: RecoveryAction[];
   audit_trail: AuditEntry[];
-  approvals: Array<{ approval_id: string; status: string; expires_at: string }>;
+  approvals: Array<{ requested_action: string; approval_id: string; status: string; expires_at: string }>;
   timeline: TimelineItem[];
 }
 

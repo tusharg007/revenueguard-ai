@@ -1,5 +1,7 @@
 # RevenueGuard — product film
 
+> Archived recording instructions. The video shows withdrawn rule-simulation figures. See the [current evaluation](../README.md#evaluation-evidence). The old capture workflow predates operator authentication and the new evaluation format.
+
 Target: 4:04, 1920×1080, 30 fps. Caption-led, original synthesized audio, no narration.
 All browser scenes run against an isolated local database and dedicated Redis instance.
 

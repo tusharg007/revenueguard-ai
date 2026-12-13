@@ -6,7 +6,7 @@ This guide reproduces RevenueGuard AI locally and documents the public hackathon
 
 ### Required software
 
-- Python 3.11
+- Python 3.12
 - Node.js 20 with npm
 - Docker Desktop
 
@@ -149,7 +149,7 @@ Register:
 
     https://revenueguard-ai-2.onrender.com/webhooks/razorpay
 
-Enable **payment.failed** and set the same secret in Razorpay and Render. Use test-mode keys for the hackathon demonstration.
+Follow the [upgrade and operator instructions](../README.md#operator-setup-and-recovery-outcomes). Enable **payment.failed**, **payment.captured**, **order.paid** and **payment_link.paid** and set the same secret in Razorpay and Render. Use test-mode keys for the hackathon demonstration.
 
 ## Post-deployment checks
 
@@ -159,7 +159,7 @@ Open or call each link:
 2. [OpenAPI docs](https://revenueguard-ai-2.onrender.com/docs) renders.
 3. [Dashboard](https://revenueguard-ai-five.vercel.app) loads without localhost requests.
 4. **/api/metrics** and **/api/cases** return the expected demo dataset.
-5. The sandbox page reports whether Razorpay test credentials are connected.
+5. The sandbox page reports whether Razorpay test credentials are configured.
 6. The GitHub README screenshots match the deployed UI.
 
 Render may take 15–30 seconds to wake on the first request.

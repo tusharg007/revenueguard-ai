@@ -25,7 +25,7 @@ def get_engine():
         connect_args["check_same_thread"] = False
     return create_async_engine(
         database_url,
-        echo=settings.APP_ENV == "development",
+        echo=False, hide_parameters=True,
         connect_args=connect_args,
     )
 

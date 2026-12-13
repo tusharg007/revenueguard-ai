@@ -1,45 +1,22 @@
 {
   "total_events": 523,
-  "revenue_at_risk_paise": 326561176,
-  "true_positives": 210,
-  "false_positives": 72,
-  "false_negatives": 77,
-  "true_negatives": 164,
-  "precision": 0.7446808510638298,
-  "recall": 0.7317073170731707,
-  "f1": 0.7381370826010545,
-  "simulated_recovery_paise": 92938603,
-  "simulated_recovery_rate": 0.2845978329034435,
-  "false_positive_cost_paise": 2390,
-  "experiment": {
-    "experiment_id": "recovery_agent_v1",
-    "control": {
-      "recovered": 151,
-      "total": 401,
-      "recovery_rate": 0.3765586034912718
+  "paired_simulated_counts": {
+    "control": 76,
+    "treatment": 76
+  },
+  "assumption": "Fixed LLM stub, 50% per eligible intervention, single decision",
+  "triage": {
+    "model": {
+      "precision": 0.6882352941176471,
+      "recall": 0.8153310104529616,
+      "f1": 0.7464114832535885,
+      "brier": 0.19859720374423667
     },
-    "variant": {
-      "recovered": 54,
-      "total": 122,
-      "recovery_rate": 0.4426229508196721
-    },
-    "sample_size": 523,
-    "sample_size_control": 401,
-    "sample_size_variant": 122,
-    "control_rate": 0.3765586034912718,
-    "variant_rate": 0.4426229508196721,
-    "absolute_lift": 0.06606434732840033,
-    "relative_lift": 0.17544240581912937,
-    "ci_lower": -0.03402311820165606,
-    "ci_upper": 0.1661518128584567,
-    "z_statistic": 1.308819040335649,
-    "p_value": 0.09529782784703622,
-    "is_significant": false,
-    "srm": {
-      "chi_square": 3.6180688336520075,
-      "p_value": 0.0571551818363706,
-      "pass": true
-    },
-    "srm_pass": true
+    "reason": {
+      "precision": 0.6852367688022284,
+      "recall": 0.8571428571428571,
+      "f1": 0.7616099071207431,
+      "brier": 0.18262461532870028
+    }
   }
 }

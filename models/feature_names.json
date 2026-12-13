@@ -14,8 +14,5 @@
   "customer_total_transactions",
   "customer_failed_transactions",
   "customer_failure_rate",
-  "customer_opted_out",
-  "gateway_health_score",
-  "gateway_is_degraded",
-  "prior_retry_count"
+  "customer_opted_out"
 ]

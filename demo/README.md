@@ -1,5 +1,7 @@
 # RevenueGuard AI — automated product film
 
+> Archived recording instructions. The video shows withdrawn rule-simulation figures. See the [current evaluation](../README.md#evaluation-evidence). The old capture workflow predates operator authentication and the new evaluation format.
+
 Caption-led, 4:04, 1920×1080 at 30 fps. Main export includes original, quietly mixed instrumental synthesis and UI sound effects. Silent export has a silent AAC track for broad player compatibility. No human narration or operation is required.
 
 ## Deliverables

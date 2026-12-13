@@ -1,3 +1,4 @@
+import time
 import razorpay
 
 from backend.config import get_settings
@@ -46,20 +47,27 @@ def create_payment_link(
             "email": customer_email,
             "contact": customer_phone,
         },
-        "notify": {"sms": True, "email": True},
+        "notify": {"sms": settings.ENABLE_LINK_NOTIFY, "email": settings.ENABLE_LINK_NOTIFY},
         "accept_partial": False,
         "notes": notes or {},
     }
     return client.payment_link.create(data=data)
 
 
+_cache = (0, [])
+
+
 def fetch_downtimes() -> list[dict]:
     """Fetch real-time Razorpay-reported payment downtimes."""
-    try:
-        result = client.payment.downtimes()
-        return result if isinstance(result, list) else result.get("items", [])
-    except Exception:
-        return []
+    global _cache
+    if time.monotonic() >= _cache[0]:
+        try:
+            result = client.payment.fetchDownTime(timeout=3)
+            items = result if isinstance(result, list) else result.get("items", [])
+        except Exception:
+            items = []
+        _cache = time.monotonic() + 30, items
+    return _cache[1]
 
 
 def verify_webhook_signature(raw_body: str, signature: str) -> bool:

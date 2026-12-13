@@ -1,14 +1,43 @@
 name: Retrain and evaluate
 
 on:
+  pull_request:
   push:
-    branches: [fix/eval-split]
+    branches: [main, fix/eval-split]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: rg_test
+        ports:
+          - "127.0.0.1:55182:5432"
+        options: --health-cmd="pg_isready -U postgres -d rg_test" --health-interval=3s --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "127.0.0.1:16382:6379"
+        options: --health-cmd="redis-cli ping" --health-interval=3s --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t revenueguard-check .
+      - name: Test the non-root image on fresh and upgraded PostgreSQL
+        run: |
+          for mode in --fresh --upgrade; do
+            docker run --rm --network host -e PYTHONPATH=/app \
+              -v "$PWD/tests:/app/tests:ro" -v "$PWD/docs:/app/docs:ro" \
+              revenueguard-check python tests/integration_stack.py "$mode"
+          done
+
   retrain:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -16,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - run: pip install -r requirements.txt
       - name: Tests
         run: python -m unittest discover -s tests -v

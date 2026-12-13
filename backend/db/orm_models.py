@@ -37,6 +37,8 @@ class WebhookEvent(Base):
     raw_payload: Mapped[dict] = mapped_column(JSON, nullable=False)
     received_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_now)
     processed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    duplicate_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    case_id: Mapped[str | None] = mapped_column(String(50))
     signature_valid: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -64,12 +66,14 @@ class RecoveryCase(Base):
     customer_id: Mapped[str] = mapped_column(String(100), nullable=False)
     customer_data: Mapped[dict] = mapped_column(JSON, nullable=False)
     merchant_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    simulated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     recovery_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
     shap_reason_codes: Mapped[list | None] = mapped_column(JSON, nullable=True)
     experiment_arm: Mapped[str | None] = mapped_column(String(20), nullable=True)
     gateway_health_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     last_retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    due_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
     recovered_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     recovered_amount_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_now)
@@ -123,6 +127,7 @@ class GatewayHealthRecord(Base):
     success_rate: Mapped[float] = mapped_column(Float, nullable=False)
     technical_failure_rate: Mapped[float] = mapped_column(Float, default=0.0)
     sample_size: Mapped[int] = mapped_column(Integer, default=0)
+    case_id: Mapped[str | None] = mapped_column(String(50), index=True)
     snapshot_data: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_now)
 
@@ -185,6 +190,7 @@ class RecoveryApproval(Base):
     )
     payment_id: Mapped[str] = mapped_column(String(255), nullable=False)
     amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    proposal: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     requested_action: Mapped[str] = mapped_column(String(50), nullable=False)
     agent_recommendation: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20), default="PENDING")
@@ -202,3 +208,14 @@ class ChannelBanditState(Base):
     segment: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     bandit_state: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_now, onupdate=_now)
+
+
+class OptOut(Base):
+    __tablename__ = "opt_outs"
+    customer_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+
+
+class RecoveryCredit(Base):
+    __tablename__ = "recovery_credits"
+    reference: Mapped[str] = mapped_column(String(255), primary_key=True)
+    case_id: Mapped[str] = mapped_column(String(50), unique=True)

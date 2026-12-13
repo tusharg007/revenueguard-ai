@@ -9,7 +9,8 @@ from backend.experiments.baseline import baseline_decide as decide_baseline
 
 async def assign_experiment(state: RecoveryState) -> dict:
     arm = assign_experiment_arm(
-        state["case_id"], variant_pct=get_settings().EXPERIMENT_VARIANT_PCT
+        (state["case_data"].get("customer") or {}).get("customer_id") or state["case_id"],
+        variant_pct=get_settings().EXPERIMENT_VARIANT_PCT
     )
     audit = append_audit(
         state,

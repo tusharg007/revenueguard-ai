@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
-from backend.gateway_health.aggregator import GatewayHealthAggregator
+from backend.gateway_health.aggregator import GatewayHealthAggregator, bank_name
 from backend.gateway_health.circuit_breaker import GatewayCircuitBreaker
 from backend.integrations import razorpay_client as default_razorpay_client
 from backend.models.enums import GatewayHealthState
@@ -20,12 +21,15 @@ class DowntimeMonitor:
         self.circuit_breaker = circuit_breaker
         self.razorpay_client = razorpay_client or default_razorpay_client
 
-    async def get_unified_health(self, bank: str, rail: str) -> GatewayHealthSnapshot:
+    async def get_unified_health(self, bank: str, rail: str, external=True) -> GatewayHealthSnapshot:
+        bank, rail = bank_name(bank), rail.lower()
         stats = await self.aggregator.get_stats(bank, rail)
         internal = await self.circuit_breaker.get_health(bank, rail, stats)
 
+        if not external:
+            return internal
         try:
-            downtimes = self.razorpay_client.fetch_downtimes()
+            downtimes = await asyncio.to_thread(self.razorpay_client.fetch_downtimes)
         except Exception:
             downtimes = []
 
@@ -64,6 +68,8 @@ class DowntimeMonitor:
             ("rail", "method", "payment_method", "network", "instrument", "gateway"),
         )
 
+        if bank_value:
+            bank_value = bank_name(bank_value).lower()
         bank_match = not bank_value or bank.lower() in bank_value or bank_value in bank.lower()
         rail_match = not rail_value or rail.lower() in rail_value or rail_value in rail.lower()
         return bank_match and rail_match

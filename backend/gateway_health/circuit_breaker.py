@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from typing import Any
+from backend.gateway_health.aggregator import GatewayHealthAggregator
 
 from backend.models.enums import GatewayHealthState
 from backend.models.schemas import GatewayHealthSnapshot
@@ -17,8 +18,10 @@ class GatewayCircuitBreaker:
         cooldown_seconds: int = 600,
         probe_count: int = 3,
         probe_required_successes: int = 2,
+        *, simulated: bool = False,
     ):
         self.redis_client = redis_client
+        self.simulated = simulated
         self.failure_threshold = failure_threshold
         self.min_samples = min_samples
         self.cooldown_seconds = cooldown_seconds
@@ -29,6 +32,11 @@ class GatewayCircuitBreaker:
         state = await self._get_state(bank, rail)
         now = time.time()
         current = GatewayHealthState(state.get("state", GatewayHealthState.CLOSED.value))
+        window = int(stats.get("window_minutes", 15))
+        if current == GatewayHealthState.CLOSED and "recovered_at" in state:
+            if now - state["recovered_at"] < window * 60:
+                aggregator = GatewayHealthAggregator(self.redis_client, simulated=self.simulated)
+                stats = await aggregator.since(bank, rail, state["recovered_at"], window)
         sample_size = int(stats.get("sample_size", stats.get("total_attempts", 0)) or 0)
         technical_failure_rate = float(stats.get("technical_failure_rate", 0.0) or 0.0)
 
@@ -37,7 +45,6 @@ class GatewayCircuitBreaker:
                 state = self._new_state(GatewayHealthState.OPEN, now, cooldown_seconds=self.cooldown_seconds)
                 await self._save_state(bank, rail, state)
                 return GatewayHealthState.OPEN
-            await self._save_state(bank, rail, state)
             return GatewayHealthState.CLOSED
 
         if current == GatewayHealthState.OPEN:
@@ -55,6 +62,7 @@ class GatewayCircuitBreaker:
             required_failures = max(1, self.probe_count - self.probe_required_successes + 1)
             if probe_successes >= self.probe_required_successes:
                 state = self._new_state(GatewayHealthState.CLOSED, now, cooldown_seconds=self.cooldown_seconds)
+                state["recovered_at"] = now
                 await self._save_state(bank, rail, state)
                 return GatewayHealthState.CLOSED
             if probe_failures >= required_failures:
@@ -121,11 +129,12 @@ class GatewayCircuitBreaker:
 
     async def _save_state(self, bank: str, rail: str, state: dict) -> None:
         state["updated_at"] = time.time()
-        await self.redis_client.set(self._key(bank, rail), json.dumps(state))
+        # Simulations have no incoming provider probes after the demo ends.
+        options = {"ex": 900} if self.simulated else {}
+        await self.redis_client.set(self._key(bank, rail), json.dumps(state), **options)
 
-    @staticmethod
-    def _key(bank: str, rail: str) -> str:
-        return f"cb:{bank}:{rail}"
+    def _key(self, bank: str, rail: str) -> str:
+        return ("sim:" if self.simulated else "") + f"cb:{bank}:{rail}"
 
     @staticmethod
     def _new_state(state: GatewayHealthState, now: float, cooldown_seconds: int) -> dict:

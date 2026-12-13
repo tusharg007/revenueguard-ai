@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 
 from scipy.stats import chisquare
-from statsmodels.stats.proportion import proportions_ztest
 
 
 class ExperimentAnalyzer:
@@ -18,6 +17,7 @@ class ExperimentAnalyzer:
         control_total: int,
         variant_recovered: int,
         variant_total: int,
+        variant_pct: int = 20,
     ) -> dict:
         self._validate_counts(
             control_recovered, control_total, variant_recovered, variant_total
@@ -30,14 +30,16 @@ class ExperimentAnalyzer:
         relative_lift = absolute_lift / control_rate if control_rate else 0.0
 
         srm_chi_square, srm_p_value = self._sample_ratio_metrics(
-            control_total, variant_total
-        )
-        z_stat, p_value = self._recovery_test(
-            control_recovered, control_total, variant_recovered, variant_total
+            control_total, variant_total, variant_pct
         )
         standard_error = self._standard_error(
             control_rate, control_total, variant_rate, variant_total
         )
+        if standard_error and control_total and variant_total:
+            z_stat = absolute_lift / standard_error
+            p_value = math.erfc(abs(z_stat) / math.sqrt(2))
+        else:
+            z_stat, p_value = 0.0, 1.0
         ci_lower = absolute_lift - 1.96 * standard_error
         ci_upper = absolute_lift + 1.96 * standard_error
 
@@ -64,7 +66,7 @@ class ExperimentAnalyzer:
             "ci_upper": ci_upper,
             "z_statistic": z_stat,
             "p_value": p_value,
-            "is_significant": p_value < 0.05 and absolute_lift > 0,
+            "is_significant": p_value < 0.05 and absolute_lift > 0 and srm_p_value > 0.01,
             "srm": {
                 "chi_square": srm_chi_square,
                 "p_value": srm_p_value,
@@ -87,31 +89,17 @@ class ExperimentAnalyzer:
             raise ValueError("Recovered counts cannot exceed total counts")
 
     @staticmethod
-    def _sample_ratio_metrics(control_total: int, variant_total: int) -> tuple[float, float]:
+    def _sample_ratio_metrics(control_total: int, variant_total: int, variant_pct: int) -> tuple[float, float]:
         total = control_total + variant_total
         if total == 0:
             return 0.0, 1.0
+        if variant_pct in (0, 100):
+            return 0.0, 0.0
         result = chisquare(
             [control_total, variant_total],
-            f_exp=[total * 0.8, total * 0.2],
+            f_exp=[total * (100-variant_pct)/100, total * variant_pct/100],
         )
         return float(result.statistic), float(result.pvalue)
-
-    @staticmethod
-    def _recovery_test(
-        control_recovered: int,
-        control_total: int,
-        variant_recovered: int,
-        variant_total: int,
-    ) -> tuple[float, float]:
-        if control_total == 0 or variant_total == 0:
-            return 0.0, 1.0
-        z_stat, p_value = proportions_ztest(
-            [variant_recovered, control_recovered],
-            [variant_total, control_total],
-            alternative="larger",
-        )
-        return float(z_stat), float(p_value)
 
     @staticmethod
     def _standard_error(

@@ -1,7 +1,7 @@
 "use client";
 
 import Script from "next/script";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createOrder, getCases, getRazorpayStatus } from "@/lib/api";
+import { createOrder, getTrace, getRazorpayStatus } from "@/lib/api";
 import { formatInr } from "@/lib/utils";
 
 declare global {
@@ -39,17 +39,6 @@ export default function SandboxPage() {
   const [checkoutOpened, setCheckoutOpened] = useState(false);
   const [paymentResult, setPaymentResult] = useState<"success" | "failure" | null>(null);
   const [scriptLoaded, setScriptLoaded] = useState(false);
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Webhook trace state — tracks real backend events
-  const [webhookSteps, setWebhookSteps] = useState({
-    received: false,
-    verified: false,
-    deduplicated: false,
-    recoveryStarted: false,
-    caseId: null as string | null,
-  });
-
   const status = useQuery({
     queryKey: ["razorpay-status"],
     queryFn: getRazorpayStatus,
@@ -70,47 +59,17 @@ export default function SandboxPage() {
     [],
   );
 
-  // Poll backend for webhook arrival after checkout failure
-  useEffect(() => {
-    if (!checkoutOpened || !orderId) return;
-
-    const poll = async () => {
-      try {
-        const result = await getCases({ pageSize: 20 });
-        const matchingCase = result.items.find(
-          (c) =>
-            c.case_id.includes("REC-") &&
-            c.created_at &&
-            new Date(c.created_at).getTime() > Date.now() - 60_000,
-        );
-        if (matchingCase) {
-          setWebhookSteps({
-            received: true,
-            verified: true,
-            deduplicated: true,
-            recoveryStarted: matchingCase.status !== "detected",
-            caseId: matchingCase.case_id,
-          });
-          if (pollIntervalRef.current) {
-            clearInterval(pollIntervalRef.current);
-            pollIntervalRef.current = null;
-          }
-        }
-      } catch {
-        // Silently retry
-      }
-    };
-
-    pollIntervalRef.current = setInterval(poll, 2000);
-    poll(); // immediate first check
-
-    return () => {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
-      }
-    };
-  }, [checkoutOpened, orderId]);
+  const trace = useQuery({
+    queryKey: ["trace", orderId],
+    queryFn: () => getTrace(orderId!),
+    enabled: !!orderId && checkoutOpened,
+    refetchInterval: query => query.state.dataUpdateCount < 60 ? 2000 : false,
+    retry: false,
+  });
+  const webhookSteps = {
+    received: false, verified: false, recoveryStarted: false, caseId: null, duplicates: 0,
+    ...trace.data, deduplicated: (trace.data?.duplicates ?? 0) > 0,
+  };
 
   const openCheckout = () => {
     if (!orderId || !keyId || !window.Razorpay) return;
@@ -122,16 +81,6 @@ export default function SandboxPage() {
       name: "RevenueGuard AI",
       description: `Test Payment — ${caseId}`,
       order_id: orderId,
-      prefill: {
-        name: "Test Customer",
-        email: "test@revenueguard.ai",
-        contact: "+919876543210",
-      },
-      notes: {
-        customer_id: "CUST-DEMO-001",
-        customer_name: "Test Customer",
-        merchant_id: "demo_merchant",
-      },
       theme: { color: "#0f766e" },
       handler: () => {
         setPaymentResult("success");
@@ -139,8 +88,7 @@ export default function SandboxPage() {
       },
       modal: {
         ondismiss: () => {
-          // User closed checkout — this is how test failures happen
-          setPaymentResult("failure");
+          // Dismissal says nothing about the payment outcome.
           setCheckoutOpened(true);
         },
       },
@@ -162,9 +110,9 @@ export default function SandboxPage() {
   };
 
   const steps = [
-    { key: "received", label: "Webhook received", detail: webhookSteps.received ? "Payment failure event captured" : "Waiting for Razorpay webhook…" },
+    { key: "received", label: "Webhook received", detail: webhookSteps.received ? "Order event captured" : "Waiting for Razorpay webhook…" },
     { key: "verified", label: "Signature verified", detail: webhookSteps.verified ? "HMAC-SHA256 signature valid" : "Awaiting webhook delivery" },
-    { key: "deduplicated", label: "Deduplicated", detail: webhookSteps.deduplicated ? "Event ID checked — unique event" : "Awaiting event processing" },
+    { key: "deduplicated", label: "Duplicate suppressed", detail: webhookSteps.deduplicated ? "Duplicate deliveries suppressed" : "No duplicate observed" },
     { key: "recoveryStarted", label: "Recovery started", detail: webhookSteps.recoveryStarted ? `Case ${webhookSteps.caseId} processing` : "Awaiting agent pipeline" },
   ] as const;
 
@@ -197,7 +145,7 @@ export default function SandboxPage() {
               </div>
               <div>
                 <div className="text-sm font-medium">
-                  {status.data?.connected ? "Razorpay connected" : "Connection awaiting credentials"}
+                  {status.data?.connected ? "Test credentials configured" : "Connection awaiting credentials"}
                 </div>
                 <div className="text-xs text-zinc-500">{status.data?.environment ?? "TEST MODE"}</div>
               </div>
@@ -217,7 +165,7 @@ export default function SandboxPage() {
               </div>
 
               {/* Step 1: Create Order */}
-              <Button disabled={order.isPending || amountPaise <= 0} onClick={() => order.mutate()}>
+              <Button disabled={order.isPending || amountPaise <= 0} onClick={() => { setPaymentResult(null); setCheckoutOpened(false); order.mutate(); }}>
                 {order.isPending ? <LoaderCircle className="animate-spin" size={16} /> : <CreditCard size={16} />}
                 {" "}Create Razorpay Order
               </Button>
