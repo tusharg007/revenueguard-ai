@@ -144,3 +144,7 @@ class Review(unittest.IsolatedAsyncioTestCase):
             graph.return_value.ainvoke = AsyncMock(return_value={})
             await process_case(row.case_id)
             graph.assert_not_called()
+
+    async def test_09_health(self):
+        main.app.state.redis.get.return_value = None
+        self.assertIn("worker_heartbeat", await main.health())

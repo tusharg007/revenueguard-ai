@@ -58,6 +58,15 @@ class OutageSimulationRequest(BaseModel):
     rail: str = Field(default="UPI", min_length=1, max_length=50)
 
 
+async def supervise_worker():
+    from backend.worker import worker_loop
+    while True:
+        try:
+            await worker_loop()
+        except Exception:
+            await asyncio.sleep(10)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     database.init_engine()
@@ -87,9 +96,14 @@ async def lifespan(app: FastAPI):
         app.state.redis = candidate
         app.state.event_listener = asyncio.create_task(relay_redis_events(candidate, connections))
 
+    worker = asyncio.create_task(supervise_worker()) if get_settings().RUN_WORKER else None
     try:
         yield
     finally:
+        if worker:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
         listener = app.state.event_listener
         if listener is not None:
             listener.cancel()
@@ -115,7 +129,10 @@ app.include_router(checkout_router)
 
 @app.get("/api/health")
 async def health() -> dict:
-    return {"status": "ok", "environment": get_settings().APP_ENV}
+    heartbeat = None
+    with suppress(Exception):
+        heartbeat = await app.state.redis.get("worker:heartbeat")
+    return {"status": "ok", "worker_heartbeat": heartbeat, "environment": get_settings().APP_ENV}
 
 
 @app.get("/api/cases")

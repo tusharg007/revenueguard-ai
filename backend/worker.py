@@ -134,7 +134,8 @@ async def sweep(redis_client):
 
 async def worker_loop() -> None:
     """Move each job to a processing list until durable acknowledgement."""
-    database.init_engine()
+    if database.async_session_maker is None:
+        database.init_engine()
     client = create_redis_client(
         get_settings().REDIS_URL,
         decode_responses=True,
@@ -146,6 +147,7 @@ async def worker_loop() -> None:
         print("RevenueGuard worker listening on recovery_queue")
         next_sweep = 0
         while True:
+            await client.set('worker:heartbeat', datetime.now(timezone.utc).isoformat(), ex=180)
             if asyncio.get_running_loop().time() >= next_sweep:
                 await sweep(client)
                 await rescue(client)

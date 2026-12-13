@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    RUN_WORKER: bool = False
     ENABLE_LINK_NOTIFY: bool = False
     OPERATOR_TOKEN: str = ''
     # LLM Configuration (Groq primary, OpenRouter fallback)
