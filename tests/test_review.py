@@ -179,3 +179,12 @@ class Review(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(features["payment_method"], 3)
         self.assertEqual(features["hour_of_day"], 10)
         self.assertNotIn("gateway_health_score", features)
+
+    async def test_14_graph(self):
+        from evals.batch_runner import paired
+        from data.split_check import load_eval_batch
+        result = await paired(load_eval_batch()[:2])
+        self.assertEqual(len(result), 2)
+        for row in result:
+            for arm in ("control", "treatment"):
+                self.assertIn("policy_check", row[arm]["steps"])
