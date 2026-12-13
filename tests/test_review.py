@@ -134,3 +134,13 @@ class Review(unittest.IsolatedAsyncioTestCase):
         await self.send("order.paid", id="pay_b")
         self.assertEqual((await self.case()).status.lower(), "recovered")
         self.assertEqual((await self.api.get("/api/metrics")).json()["revenue_recovered_paise"], 7500000)
+
+    async def test_08_terminal(self):
+        await self.send()
+        row = await self.case()
+        row.status = "recovered"
+        await self.db.commit()
+        with patch("backend.worker._get_graph") as graph:
+            graph.return_value.ainvoke = AsyncMock(return_value={})
+            await process_case(row.case_id)
+            graph.assert_not_called()

@@ -12,7 +12,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select, update
 
 from backend.agents.health_node import enrich_with_health
-from backend.agents.execution_node import execute_action, log_audit
+from backend.agents.execution_node import execute_action, log_audit, _execute, ActionType
 from backend.guardrails.policy_engine import policy_check_node
 from backend.agents.graph import build_recovery_graph
 from backend.api.events import publish_event
@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 _graph = None
 
 
-async def process_case(case_id: str, redis_client: Any | None = None) -> None:
+async def process_case(case_id: str, redis_client: Any | None = None) -> bool | None:
     """Run one case through the graph and persist every resulting record."""
     if database.async_session_maker is None:
         database.init_engine()
@@ -43,11 +43,13 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> None:
         raise RuntimeError("Database session factory is unavailable")
 
     async with database.async_session_maker() as db:
-        case = await db.scalar(select(RecoveryCase).where(RecoveryCase.case_id == case_id))
+        case = await db.scalar(select(RecoveryCase).where(RecoveryCase.case_id == case_id).with_for_update())
         if case is None:
             logger.warning("Skipping missing recovery case %s", case_id)
             return
 
+        if case.status != "detected":
+            return True
         try:
             case.status = EventStatus.TRIAGING.value
             await refresh_history(db, case)
@@ -74,16 +76,32 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> None:
                 result = await _get_graph().ainvoke(state)
             await _persist_result(case, result, db)
             await db.commit()
+            for action in result.get("actions", []):
+                if action["status"] == "pending":
+                    record = await db.get(RecoveryActionRecord, action["action_id"])
+                    if record is None:
+                        continue
+                    # Never resend a link with an ambiguous provider response.
+                    try:
+                        output, status = await _execute(ActionType.PAYMENT_LINK,
+                            state["case_data"], result["strategy"], None)
+                    except Exception:
+                        output, status = {}, "review"
+                    record.output_result, record.status = output, status
+                    if status != "created":
+                        await db.execute(update(RecoveryCase).filter_by(case_id=case_id, status="executing")
+                                         .values(status="review", due_at=None))
+                    await db.commit()
         except Exception as exc:
             await db.rollback()
             await _record_failure(case_id, exc, db)
             await db.commit()
-            logger.exception("Failed processing case %s", case_id)
+            logger.warning("Processing failed: %s", type(exc).__name__)
             await publish_event(
                 redis_client,
-                {"type": "case_failed", "case_id": case_id, "error": str(exc)},
+                {"type": "case_failed", "case_id": case_id, "error": type(exc).__name__},
             )
-            return
+            return False
 
     await publish_event(
         redis_client,
@@ -94,7 +112,7 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> None:
             "experiment_arm": result.get("experiment_arm"),
         },
     )
-    print(f"Processed {case_id}: {result.get('final_decision')}")
+    return True
 
 
 async def sweep(redis_client):
@@ -115,7 +133,7 @@ async def sweep(redis_client):
 
 
 async def worker_loop() -> None:
-    """Block on Redis BRPOP and process recovery jobs one at a time."""
+    """Move each job to a processing list until durable acknowledgement."""
     database.init_engine()
     client = create_redis_client(
         get_settings().REDIS_URL,
@@ -126,18 +144,57 @@ async def worker_loop() -> None:
     try:
         await client.ping()
         print("RevenueGuard worker listening on recovery_queue")
+        next_sweep = 0
         while True:
-            await sweep(client)
+            if asyncio.get_running_loop().time() >= next_sweep:
+                await sweep(client)
+                await rescue(client)
+                next_sweep = asyncio.get_running_loop().time() + 30
             try:
-                item = await client.brpop("recovery_queue", timeout=5)
+                cid = await client.blmove("recovery_queue", "processing", 5, "RIGHT", "LEFT")
             except RedisTimeoutError:
                 continue
-            if item is None:
-                continue
-            _, case_id = item
-            await process_case(str(case_id), client)
+            if cid:
+                await deliver(client, cid)
     finally:
         await client.aclose()
+
+
+async def deliver(client, cid):
+    lease = client.lock("lease:" + cid, timeout=180, blocking=False)
+    if not await lease.acquire():
+        return
+    try:
+        attempts = await client.incr("tries:" + cid)
+        await client.expire("tries:" + cid, 86400)
+        async with database.async_session_maker() as db:
+            if attempts > 1:
+                await db.execute(update(RecoveryCase).filter_by(case_id=cid, status="failed")
+                                 .values(status="detected"))
+                await db.commit()
+        success = await process_case(cid, client)
+        async with client.pipeline(transaction=True) as pipe:
+            if not success:
+                pipe.lpush("dead" if attempts >= 3 else "recovery_queue", cid)
+            else:
+                pipe.delete("tries:" + cid)
+            pipe.lrem("processing", 1, cid)
+            await pipe.execute()
+    finally:
+        await lease.release()
+
+
+async def rescue(client):
+    for cid in await client.lrange("processing", 0, 99):
+        if not await client.exists("lease:" + cid):
+            await deliver(client, cid)
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=2)
+    async with database.async_session_maker() as db:
+        stale = await db.scalars(select(RecoveryCase.case_id).where(
+            RecoveryCase.status == "detected", RecoveryCase.created_at < cutoff).limit(100))
+        for cid in stale:
+            if not await client.exists("lease:" + cid) and await client.lpos("recovery_queue", cid) is None:
+                await client.lpush("recovery_queue", cid)
 
 
 def main() -> None:
@@ -257,6 +314,10 @@ async def _persist_result(case: RecoveryCase, result: dict, db) -> None:
                 RecoveryActionRecord.idempotency_key == action["idempotency_key"]
             )
         )
+        if existing:
+            for entry in result.get("audit_trail", []):
+                if entry.get("action_id") == action["action_id"]:
+                    entry["action_id"] = existing.id
         if existing is None:
             db.add(
                 RecoveryActionRecord(
@@ -318,7 +379,8 @@ async def _persist_result(case: RecoveryCase, result: dict, db) -> None:
 async def _record_failure(case_id: str, exc: Exception, db) -> None:
     case = await db.scalar(select(RecoveryCase).where(RecoveryCase.case_id == case_id))
     if case is not None:
-        case.status = EventStatus.FAILED.value
+        if case.status == "detected":
+            case.status = EventStatus.FAILED.value
         case.updated_at = datetime.now(timezone.utc)
     db.add(
         AuditLog(
@@ -328,7 +390,7 @@ async def _record_failure(case_id: str, exc: Exception, db) -> None:
             step="process_case",
             input_summary="Recovery graph invocation",
             output_summary="failed",
-            reasoning=str(exc),
+            reasoning=type(exc).__name__,
             guardrails_applied=[],
             duration_ms=0,
         )

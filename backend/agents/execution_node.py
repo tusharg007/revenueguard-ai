@@ -23,7 +23,10 @@ async def execute_action(state: RecoveryState) -> dict:
     action_type = ActionType(enum_value(strategy.get("action_type", ActionType.STOP)))
     channel_value = strategy.get("channel") or state.get("selected_channel")
     channel = RecoveryChannel(enum_value(channel_value)) if channel_value else None
-    output, status = await _execute(action_type, case, strategy, channel)
+    if action_type == ActionType.PAYMENT_LINK and not case.get("simulated"):
+        output, status = {}, "pending"
+    else:
+        output, status = await _execute(action_type, case, strategy, channel)
     action_id = str(uuid4())
     recovery_action = RecoveryAction(
         action_id=action_id,
