@@ -144,6 +144,24 @@ async def run(upgrade):
                 (True, "open"), (False, "closed")}
             for key in ("processing", "recovery_queue", "dead"):
                 assert await queue.llen(key) == 0
+            from backend.gateway_health.aggregator import GatewayHealthAggregator
+            from backend.gateway_health.circuit_breaker import GatewayCircuitBreaker
+            agg = GatewayHealthAggregator(queue)
+            breaker = GatewayCircuitBreaker(queue, cooldown_seconds=1, min_samples=3)
+            args = ("HDFC", "upi")
+            for _ in range(5):
+                await agg.record_outcome(*args, "timeout")
+            stats = await agg.get_stats(*args)
+            assert (await breaker.evaluate(*args, stats)).value == "open"
+            await asyncio.sleep(1.1)
+            assert (await breaker.evaluate(*args, stats)).value == "half_open"
+            for _ in range(2):
+                await breaker.record_probe_result(*args, True)
+            for _ in range(2):
+                assert (await breaker.evaluate(*args, stats)).value == "closed"
+            for _ in range(5):
+                await agg.record_outcome(*args, "timeout")
+            assert (await breaker.evaluate(*args, await agg.get_stats(*args))).value == "open"
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

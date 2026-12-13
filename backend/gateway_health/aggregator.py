@@ -23,6 +23,16 @@ class GatewayHealthAggregator:
         self.redis_client = redis_client
         self.prefix = "sim:gw" if simulated else "gw"
 
+    async def since(self, bank: str, rail: str, timestamp: float, window: int) -> dict:
+        # Preserve the full dashboard window while counting only new failures
+        # for a circuit that just passed its recovery probes.
+        counts = {outcome: await self.redis_client.zcount(
+            self._key(bank, rail, window, outcome), f"({timestamp}", "+inf"
+        ) for outcome in OUTCOMES}
+        total = sum(counts.values())
+        return {"sample_size": total, "technical_failure_rate": self._rate(
+            counts["technical_decline"] + counts["timeout"], total)}
+
     async def record_outcome(self, bank: str, rail: str, outcome: str) -> None:
         if outcome not in OUTCOMES:
             raise ValueError(f"Unsupported gateway outcome: {outcome}")
