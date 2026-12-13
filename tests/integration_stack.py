@@ -120,8 +120,9 @@ async def run(upgrade):
                 assert approval.status == "PENDING" and approval.proposal
             headers = {"X-Operator-Token": settings.OPERATOR_TOKEN}
             url = f"/api/approvals/{approval.approval_id}/approve"
-            approved = await api.post(url, headers=headers)
-            assert approved.status_code == 200 and approved.json()["queued"]
+            decisions = await asyncio.gather(*(api.post(url, headers=headers) for _ in range(2)))
+            assert sorted(r.status_code for r in decisions) == [200, 409]
+            assert next(r for r in decisions if r.status_code == 200).json()["queued"]
             await wait_for_status("executing")
             async with database.async_session_maker() as db:
                 assert (await db.scalars(select(RecoveryApproval))).one().status == "CONSUMED"
@@ -146,6 +147,33 @@ async def run(upgrade):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+        # Stage another delivery abandoned after the lease was acquired.
+        batch = await api.post("/api/simulate/batch", json={"count": 1})
+        cid = batch.json()["case_ids"][0]
+        assert await queue.blmove("recovery_queue", "processing", 1, "RIGHT", "LEFT") == cid
+        await queue.set("lease:" + cid, "former-worker", px=400)
+        await worker.rescue(queue)
+        assert await queue.llen("processing") == 1
+        await asyncio.sleep(.5)
+        await queue.lpush("recovery_queue", "missing-case")
+        previous = await queue.get("worker:heartbeat")
+
+    settings.RUN_WORKER = True
+    settings.EXPERIMENT_VARIANT_PCT = 100
+    async with main.lifespan(main.app):
+        queue = main.app.state.redis
+        async with asyncio.timeout(25):
+            while not await queue.llen("dead"):
+                await asyncio.sleep(.1)
+        assert await queue.get("worker:heartbeat") != previous
+        assert await queue.lrange("dead", 0, -1) == ["missing-case"]
+        assert await queue.get("tries:missing-case") == "3"
+        assert not await queue.llen("processing") and not await queue.llen("recovery_queue")
+        async with database.async_session_maker() as db:
+            row = (await db.scalars(select(RecoveryCase).filter_by(case_id=cid))).one()
+            assert row.simulated and row.experiment_arm == "treatment"
+            assert row.recovery_probability is not None and row.shap_reason_codes
     print("PASS", "upgrade" if upgrade else "fresh")
 
 
