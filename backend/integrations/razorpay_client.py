@@ -46,7 +46,7 @@ def create_payment_link(
             "email": customer_email,
             "contact": customer_phone,
         },
-        "notify": {"sms": True, "email": True},
+        "notify": {"sms": settings.ENABLE_LINK_NOTIFY, "email": settings.ENABLE_LINK_NOTIFY},
         "accept_partial": False,
         "notes": notes or {},
     }

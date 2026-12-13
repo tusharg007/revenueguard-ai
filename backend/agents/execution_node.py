@@ -60,13 +60,17 @@ async def _execute(
     delay = max(0, int(strategy.get("retry_delay_seconds", 0) or 0))
 
     if action_type == ActionType.PAYMENT_LINK:
+        if case.get("simulated"):
+            return {"simulated": True}, "simulated"
         customer = customer_from_case(case)
+        if not customer.get("email") or not customer.get("phone"):
+            return {"missing_contact": True}, "blocked"
         link = await asyncio.to_thread(
             razorpay_client.create_payment_link,
             int(case.get("amount_paise", 0) or 0),
             str(customer.get("name", "Customer")),
-            str(customer.get("email", "unknown@example.com")),
-            str(customer.get("phone", "+910000000000")),
+            customer["email"],
+            customer["phone"],
             "RevenueGuard payment recovery",
             {"case_id": case.get("case_id", "")},
         )

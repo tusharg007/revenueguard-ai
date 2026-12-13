@@ -76,3 +76,9 @@ class Review(unittest.IsolatedAsyncioTestCase):
         with patch("backend.webhooks.checkout_api.create_order") as create:
             await self.api.get("/api/razorpay/status")
             create.assert_not_called()
+
+    async def test_03_isolation(self):
+        from backend.agents.execution_node import _execute, ActionType
+        with patch("backend.integrations.razorpay_client.create_payment_link") as create:
+            await _execute(ActionType.PAYMENT_LINK, {"simulated": True}, {}, None)
+            create.assert_not_called()

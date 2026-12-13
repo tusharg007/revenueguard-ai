@@ -32,7 +32,7 @@ class SyntheticDataGenerator:
     CARD_NETWORKS = [("Visa", 0.40), ("Mastercard", 0.35), ("RuPay", 0.25)]
     LANGUAGES = [("en", 0.40), ("hi", 0.30), ("hinglish", 0.30)]
     UPI_HANDLES = ["sbi", "hdfc", "icici", "axisbank", "kotak", "paytm", "okhdfcbank", "ybl"]
-    EMAIL_DOMAINS = ["gmail.com", "yahoo.com", "outlook.com", "rediffmail.com"]
+    EMAIL_DOMAINS = ["example.com"] * 4
 
     SYSTEMIC_FAILURES = [
         (
@@ -204,7 +204,7 @@ class SyntheticDataGenerator:
             "customer_id": f"cust_{self._id_suffix(10)}",
             "name": f"{first_name} {last_name}",
             "email": f"{local_part}@{random.choice(self.EMAIL_DOMAINS)}",
-            "phone": f"+91{phone_start}{random.randint(100000000, 999999999)}",
+            "phone": f"FAKE-{phone_start}{random.randint(100000000, 999999999)}",
             "upi_id": upi_id,
             "preferred_language": self._weighted_choice(self.LANGUAGES),
             "lifetime_value_paise": random.randint(20_000, 20_000_000),

@@ -17,6 +17,9 @@ async def agent_strategize(state: RecoveryState) -> dict:
     health = state.get("gateway_health") or {}
     diagnosis = state.get("diagnosis") or {}
     case = state.get("case_data", {})
+    if case.get("simulated"):
+        action = ActionType.NUDGE_EMAIL if case.get("category") == "customer" else ActionType.SMART_RETRY
+        return _strategy_result(state, StrategyDecision(action_type=action), "Simulated recommendation")
     prompt = f"""You are a recovery strategy agent for Indian payments.
 
 IMMUTABLE DETERMINISTIC CONTEXT (never recalculate or return the probability):

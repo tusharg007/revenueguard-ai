@@ -333,6 +333,7 @@ async def simulate_batch(
         db.add(
             RecoveryCase(
                 case_id=case_id,
+                simulated=True,
                 event_type=str(getattr(event["event_type"], "value", event["event_type"])),
                 status=EventStatus.DETECTED.value,
                 external_payment_id=event["razorpay_payment_id"],
@@ -433,6 +434,7 @@ async def _case_gateway_health(case_id: str, db: AsyncSession) -> dict | None:
 def _case_summary(case: RecoveryCase) -> dict:
     return {
         "case_id": case.case_id,
+        "simulated": case.simulated or case.case_id.startswith("REC-SIM-"),
         "status": case.status,
         "event_type": case.event_type,
         "amount_paise": case.amount_paise,

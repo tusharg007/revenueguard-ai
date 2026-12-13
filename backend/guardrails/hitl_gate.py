@@ -36,7 +36,7 @@ async def request_approval_node(state: RecoveryState) -> dict:
     delivery_note = "Approval recorded for API persistence."
 
     webhook_url = get_settings().N8N_APPROVAL_WEBHOOK_URL
-    if webhook_url:
+    if webhook_url and not case.get("simulated"):
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 response = await client.post(webhook_url, json=approval)

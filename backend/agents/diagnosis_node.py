@@ -41,6 +41,8 @@ Analyze the root cause. Output ONLY valid JSON:
 "failure_category": "CUSTOMER_ACTION_NEEDED|SYSTEMIC_WAIT|PERMANENT_FAILURE", \
 "reasoning": "...", "time_sensitivity": "immediate|hours|days"}}"""
 
+    if case.get("simulated"):
+        return {"diagnosis": {"root_cause": case.get("reason"), "simulated": True}}
     response = await get_llm().ainvoke(prompt)
     diagnosis = DiagnosisResult(**parse_json_response(response)).model_dump(mode="json")
     audit = append_audit(

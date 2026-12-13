@@ -64,6 +64,7 @@ class RecoveryCase(Base):
     customer_id: Mapped[str] = mapped_column(String(100), nullable=False)
     customer_data: Mapped[dict] = mapped_column(JSON, nullable=False)
     merchant_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    simulated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     recovery_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
     shap_reason_codes: Mapped[list | None] = mapped_column(JSON, nullable=True)
     experiment_arm: Mapped[str | None] = mapped_column(String(20), nullable=True)

@@ -20,10 +20,12 @@ class DowntimeMonitor:
         self.circuit_breaker = circuit_breaker
         self.razorpay_client = razorpay_client or default_razorpay_client
 
-    async def get_unified_health(self, bank: str, rail: str) -> GatewayHealthSnapshot:
+    async def get_unified_health(self, bank: str, rail: str, external=True) -> GatewayHealthSnapshot:
         stats = await self.aggregator.get_stats(bank, rail)
         internal = await self.circuit_breaker.get_health(bank, rail, stats)
 
+        if not external:
+            return internal
         try:
             downtimes = self.razorpay_client.fetch_downtimes()
         except Exception:

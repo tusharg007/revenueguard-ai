@@ -118,6 +118,7 @@ def _build_state(case: RecoveryCase, approval: RecoveryApproval | None) -> dict:
         "case_id": case.case_id,
         "case_data": {
             "case_id": case.case_id,
+            "simulated": case.simulated or case.case_id.startswith("REC-SIM-"),
             "event_type": case.event_type,
             "external_payment_id": case.external_payment_id,
             "external_order_id": case.external_order_id,
