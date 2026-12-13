@@ -12,6 +12,7 @@ export type CaseStatus =
   | "stopped";
 
 export interface CaseItem {
+  simulated: boolean;
   case_id: string;
   status: CaseStatus;
   event_type: string;
@@ -46,6 +47,7 @@ export interface GatewayHealth {
 }
 
 export interface Metrics {
+  outcome_count: number;
   total_events: number;
   revenue_at_risk_paise: number;
   revenue_recovered_paise: number;

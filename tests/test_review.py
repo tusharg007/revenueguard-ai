@@ -196,3 +196,6 @@ class Review(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(random.getstate() == state)
         from backend.experiments.analyzer import ExperimentAnalyzer
         self.assertEqual(ExperimentAnalyzer().analyze("a",1,10,2,10,50)["srm"]["p_value"], 1)
+
+    async def test_17_empty(self):
+        self.assertEqual((await main.metrics(self.db))["outcome_count"], 0)

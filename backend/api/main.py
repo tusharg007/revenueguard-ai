@@ -213,6 +213,8 @@ async def get_case(case_id: str, privileged: bool = Depends(operator), db: Async
 @app.get("/api/metrics")
 async def metrics(db: AsyncSession = Depends(get_db)) -> dict:
     total_events = int((await db.scalar(select(func.count()).select_from(RecoveryCase))) or 0)
+    outcomes = await db.scalar(select(func.count()).select_from(RecoveryCase)
+                               .where(RecoveryCase.status.in_(["timed_out", "recovered"])))
     revenue_at_risk_query = select(func.coalesce(func.sum(RecoveryCase.amount_paise), 0))
     revenue_at_risk = int((await db.scalar(revenue_at_risk_query)) or 0)
     revenue_recovered = int(
@@ -252,6 +254,7 @@ async def metrics(db: AsyncSession = Depends(get_db)) -> dict:
         for arm, total, recovered in grouped.all()
     }
     return {
+        "outcome_count": outcomes,
         "total_events": total_events,
         "revenue_at_risk_paise": revenue_at_risk,
         "revenue_recovered_paise": revenue_recovered,
