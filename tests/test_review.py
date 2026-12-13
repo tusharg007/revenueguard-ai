@@ -1,0 +1,68 @@
+"""Isolated regressions for the December review."""
+import asyncio
+import hashlib
+import hmac
+import json
+import random
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+
+from backend.api import main
+from backend.config import get_settings
+from backend.db import database
+from backend.db.orm_models import RecoveryCase, RecoveryApproval, WebhookEvent
+from backend.worker import process_case
+
+
+class Review(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        engine = create_async_engine("sqlite+aiosqlite://")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(database.Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        patches = [
+            patch.object(database, "async_session_maker", sessions),
+            patch.object(main.app.state, "redis", AsyncMock(), create=True),
+            patch("backend.webhooks.razorpay_handler.create_redis_client", return_value=AsyncMock()),
+            patch.object(get_settings(), "RAZORPAY_WEBHOOK_SECRET", "fixture"),
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        self.db = sessions()
+        self.addAsyncCleanup(self.db.close)
+        self.api = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test")
+        self.addAsyncCleanup(self.api.aclose)
+
+    async def send(self, event="payment.failed", **values):
+        payment = dict(id="pay_a", order_id="order_a", amount=7500000, currency="INR",
+                       method="upi", bank="SBIN", customer_id="c1")
+        payment.update(values)
+        raw = json.dumps(dict(event=event, payload=dict(payment=dict(entity=payment)))).encode()
+        signature = hmac.new(b"fixture", raw, hashlib.sha256).hexdigest()
+        return await self.api.post("/webhooks/razorpay", content=raw,
+                                   headers={"X-Razorpay-Signature": signature})
+
+    async def case(self):
+        return await self.db.scalar(select(RecoveryCase).execution_options(populate_existing=True))
+
+    async def test_01_provider(self):
+        # Reduced fixtures from https://razorpay.com/docs/webhooks/payments/
+        for method, bank, source in [("netbanking", "HDFC", "bank"), ("card", None, None),
+                                     ("wallet", None, "issuer"), ("upi", None, "issuer")]:
+            response = await self.send(id=method, method=method, bank=bank, notes=[], email=None,
+                                       contact=None, error_source=source, error_step=None,
+                                       error_reason="payment_failed" if source else None)
+            self.assertEqual(response.status_code, 200)
+            row = await self.db.scalar(select(RecoveryCase).filter_by(external_payment_id=method))
+            self.assertIsNone(row.customer_data["email"])
+            if source:
+                self.assertEqual(row.failure_source.lower(), "bank")
+        self.assertEqual((await self.send(amount="bad")).json()["status"], "review")

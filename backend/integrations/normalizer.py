@@ -20,16 +20,16 @@ def _classify_failure(error_source: str, error_reason: str) -> FailureCategory:
     reason_lower = error_reason.lower() if error_reason else ""
     source_lower = error_source.lower() if error_source else ""
 
-    if source_lower == "bank":
+    if source_lower in {"bank", "issuer"}:
         if reason_lower in _BANK_SYSTEMIC_REASONS:
             return FailureCategory.SYSTEMIC
         if reason_lower in _BANK_CUSTOMER_REASONS:
             return FailureCategory.CUSTOMER
     if source_lower == "customer":
         return FailureCategory.CUSTOMER
-    if source_lower in ("gateway", "network"):
+    if source_lower in ("gateway", "network", "razorpay", "internal"):
         return FailureCategory.SYSTEMIC
-    if source_lower == "business":
+    if source_lower in {"business", "merchant"}:
         return FailureCategory.BUSINESS
     return FailureCategory.UNKNOWN
 
@@ -38,6 +38,10 @@ def _map_source(error_source: str) -> FailureSource:
     mapping = {
         "customer": FailureSource.CUSTOMER,
         "bank": FailureSource.BANK,
+        "issuer": FailureSource.BANK,
+        "merchant": FailureSource.BUSINESS,
+        "internal": FailureSource.RAZORPAY,
+        "razorpay": FailureSource.RAZORPAY,
         "gateway": FailureSource.GATEWAY,
         "network": FailureSource.NETWORK,
         "business": FailureSource.BUSINESS,
@@ -71,21 +75,25 @@ def normalize_razorpay_event(raw_event: dict) -> NormalizedFailureEvent:
     elif "invoice" in payload:
         payment_entity = payload["invoice"].get("entity", {})
 
-    error_source = payment_entity.get("error_source", "unknown")
-    error_reason = payment_entity.get("error_reason", "unknown")
-    error_step = payment_entity.get("error_step", "payment_authorization")
-    error_code = payment_entity.get("error_code", "UNKNOWN_ERROR")
-    error_description = payment_entity.get("error_description", "Payment failed")
+    error_source = (payment_entity.get("error_source") or "unknown")
+    error_reason = (payment_entity.get("error_reason") or "unknown")
+    error_step = (payment_entity.get("error_step") or "payment_authorization")
+    error_code = (payment_entity.get("error_code") or "UNKNOWN_ERROR")
+    error_description = (payment_entity.get("error_description") or "Payment failed")
 
     case_id = f"REC-{uuid4().hex[:8].upper()}"
 
     # Build customer profile from available data
-    contact = payment_entity.get("contact", "+910000000000")
-    email = payment_entity.get("email", "unknown@example.com")
-    notes = payment_entity.get("notes", {})
+    contact = payment_entity.get("contact") or None
+    email = payment_entity.get("email") or None
+    notes = payment_entity.get("notes")
+    if not isinstance(notes, dict):
+        notes = {}
+    if not payment_entity.get("id") or not payment_entity.get("amount"):
+        raise ValueError("Incomplete payment")
     customer = CustomerProfile(
-        customer_id=notes.get("customer_id", f"CUST-{uuid4().hex[:6].upper()}"),
-        name=notes.get("customer_name", "Unknown Customer"),
+        customer_id=(notes.get("customer_id") or f"CUST-{uuid4().hex[:6].upper()}"),
+        name=(notes.get("customer_name") or "Unknown Customer"),
         email=email,
         phone=contact,
         upi_id=payment_entity.get("vpa"),  # UPI VPA if available
@@ -97,8 +105,8 @@ def normalize_razorpay_event(raw_event: dict) -> NormalizedFailureEvent:
         processor="razorpay",
         external_payment_id=payment_entity.get("id", ""),
         external_order_id=payment_entity.get("order_id"),
-        amount_paise=payment_entity.get("amount", 0),
-        currency=payment_entity.get("currency", "INR"),
+        amount_paise=(payment_entity.get("amount") or 0),
+        currency=(payment_entity.get("currency") or "INR"),
         category=_classify_failure(error_source, error_reason),
         source=_map_source(error_source),
         stage=error_step,
@@ -106,11 +114,11 @@ def normalize_razorpay_event(raw_event: dict) -> NormalizedFailureEvent:
         error_code=error_code,
         error_description=error_description,
         customer=customer,
-        merchant_id=notes.get("merchant_id", "default_merchant"),
+        merchant_id=(notes.get("merchant_id") or "default_merchant"),
         timestamp=datetime.now(timezone.utc),
         metadata={
-            "payment_method": payment_entity.get("method", "unknown"),
-            "bank_name": payment_entity.get("bank", "unknown"),
+            "payment_method": (payment_entity.get("method") or "unknown"),
+            "bank_name": (payment_entity.get("bank") or "unknown"),
             "card_network": payment_entity.get("network"),
             "wallet": payment_entity.get("wallet"),
             "vpa": payment_entity.get("vpa"),

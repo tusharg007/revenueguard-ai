@@ -78,7 +78,12 @@ async def handle_razorpay_webhook(
 
     # 5. Persist webhook event
     event_type = event.get("event", "unknown")
-    payment_entity = event.get("payload", {}).get("payment", {}).get("entity", {})
+    try:
+        payment_entity = event["payload"]["payment"]["entity"]
+        if not isinstance(payment_entity, dict):
+            payment_entity = {}
+    except (KeyError, TypeError):
+        payment_entity = {}
 
     webhook_record = WebhookEvent(
         razorpay_event_id=razorpay_event_id,
@@ -92,7 +97,12 @@ async def handle_razorpay_webhook(
 
     # 6. If payment.failed, create recovery case and enqueue
     if event_type == "payment.failed":
-        normalized = normalize_razorpay_event(event)
+        try:
+            normalized = normalize_razorpay_event(event)
+        except (AttributeError, TypeError, ValueError, KeyError):
+            webhook_record.event_type = "payment.failed.review"
+            await db.commit()
+            return {"ok": True, "status": "review"}
 
         customer_data = normalized.customer.model_dump(mode="json")
         customer_data["_revenueguard_context"] = {

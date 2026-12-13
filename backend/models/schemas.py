@@ -21,8 +21,8 @@ from backend.models.enums import (
 class CustomerProfile(BaseModel):
     customer_id: str
     name: str
-    email: str
-    phone: str
+    email: str | None = None
+    phone: str | None = None
     upi_id: str | None = None
     preferred_language: str = "en"
     lifetime_value_paise: int = 0
