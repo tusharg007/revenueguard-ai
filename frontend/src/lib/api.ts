@@ -109,3 +109,8 @@ export async function rejectAction(approvalId: string) {
   return data;
 }
 
+export async function getTrace(order: string) {
+  return (await api.get<{ received: boolean; verified: boolean; duplicates: number;
+    caseId: string | null; recoveryStarted: boolean }>(`/api/orders/${encodeURIComponent(order)}/trace`)).data;
+}
+

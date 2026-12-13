@@ -103,3 +103,11 @@ class Review(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual((await self.api.post("/webhooks/razorpay", json={})).status_code, 400)
         await self.send()
         self.assertEqual((await self.send()).json()["status"], "duplicate")
+
+    async def test_16_trace(self):
+        await self.send()
+        await self.send()
+        for order, expected in [("order_a",True), ("order_b",False)]:
+            trace = (await self.api.get("/api/orders/"+order+"/trace")).json()
+            self.assertEqual(trace["verified"], expected)
+            self.assertEqual(trace["duplicates"], int(expected))

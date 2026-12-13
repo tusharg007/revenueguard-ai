@@ -37,6 +37,8 @@ class WebhookEvent(Base):
     raw_payload: Mapped[dict] = mapped_column(JSON, nullable=False)
     received_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_now)
     processed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    duplicate_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    case_id: Mapped[str | None] = mapped_column(String(50))
     signature_valid: Mapped[bool] = mapped_column(Boolean, default=True)
 
 

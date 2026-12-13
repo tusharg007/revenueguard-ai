@@ -99,6 +99,7 @@ async def handle_razorpay_webhook(
         previous = await db.scalar(select(WebhookEvent).filter_by(razorpay_event_id=razorpay_event_id))
         if previous is None:
             raise
+        previous.duplicate_count = WebhookEvent.duplicate_count + 1
         return {"ok": True, "status": "duplicate"}
 
     # 6. If payment.failed, create recovery case and enqueue
@@ -132,6 +133,7 @@ async def handle_razorpay_webhook(
             merchant_id=normalized.merchant_id,
         )
         await refresh_history(db, case)
+        webhook_record.case_id = case.case_id
         db.add(case)
         await db.commit()
 
@@ -152,3 +154,14 @@ async def handle_razorpay_webhook(
                 await redis_client.aclose()
 
     return {"ok": True}
+
+
+@router.get("/api/orders/{order_id}/trace")
+async def trace(order_id: str, db: AsyncSession = Depends(get_db)):
+    event = await db.scalar(select(WebhookEvent).filter_by(order_id=order_id)
+                            .order_by(WebhookEvent.received_at.desc()).limit(1))
+    case = await db.scalar(select(RecoveryCase).filter_by(case_id=event.case_id)) if event else None
+    return dict(received=bool(event), verified=bool(event and event.signature_valid),
+                duplicates=event.duplicate_count if event else 0,
+                caseId=case.case_id if case else None,
+                recoveryStarted=bool(case and case.status != "detected"))
