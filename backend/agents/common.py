@@ -94,3 +94,18 @@ def parse_json_response(response: Any) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("LLM response must be a JSON object")
     return payload
+
+
+def untrusted(data):
+    return "<data>" + json.dumps(data, default=str)[:1200].replace("<", "&lt;") + "</data>"
+
+
+async def ask(factory, prompt, validate):
+    import asyncio
+    for _ in range(2):
+        try:
+            response = await asyncio.wait_for(factory().ainvoke(prompt), timeout=8)
+            return validate(parse_json_response(response))
+        except Exception:
+            continue
+    return None

@@ -162,3 +162,11 @@ class Review(unittest.IsolatedAsyncioTestCase):
     async def test_11_consent(self):
         from backend.agents.channel_node import _eligible_channels
         self.assertEqual(_eligible_channels({"phone":"test"}), ["sms"])
+
+    async def test_12_timeout(self):
+        from backend.agents.diagnosis_node import agent_diagnose
+        with patch("backend.agents.diagnosis_node.get_llm") as model:
+            model.return_value.ainvoke = AsyncMock(side_effect=TimeoutError)
+            result = await agent_diagnose({"case_data":{}})
+            self.assertTrue(result["diagnosis"]["fallback"])
+            self.assertEqual(model.return_value.ainvoke.await_count, 2)
