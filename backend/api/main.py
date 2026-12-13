@@ -40,6 +40,8 @@ from backend.webhooks.razorpay_handler import router as razorpay_router
 from data.generator import SyntheticDataGenerator
 
 
+from backend.api.access import require_operator, operator, limit
+
 connections = ConnectionManager()
 
 
@@ -48,7 +50,7 @@ class ApprovalRequest(BaseModel):
 
 
 class BatchSimulationRequest(BaseModel):
-    count: int = Field(default=50, ge=1, le=2_000)
+    count: int = Field(default=50, ge=1, le=50)
 
 
 class OutageSimulationRequest(BaseModel):
@@ -102,7 +104,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="RevenueGuard AI", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["https://revenueguard-ai-five.vercel.app", "http://localhost:3000", "http://127.0.0.1:3000"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -149,7 +151,7 @@ async def list_cases(
 
 
 @app.get("/api/cases/{case_id}")
-async def get_case(case_id: str, db: AsyncSession = Depends(get_db)) -> dict:
+async def get_case(case_id: str, privileged: bool = Depends(operator), db: AsyncSession = Depends(get_db)) -> dict:
     case = await _get_case_or_404(case_id, db)
     actions = (
         await db.execute(
@@ -172,16 +174,21 @@ async def get_case(case_id: str, db: AsyncSession = Depends(get_db)) -> dict:
     ).scalars().all()
     health = await _case_gateway_health(case_id, db)
     timeline = _timeline(case, actions, audits)
+    detail = _case_detail(case)
+    if not privileged:
+        detail.update(customer=dict(name="Masked", email="***", phone="***"),
+                      customer_id="***", merchant_id="***", external_payment_id="***",
+                      external_order_id=None)
     return {
-        "case": _case_detail(case),
+        "case": detail,
         "triage": {
             "recovery_probability": case.recovery_probability,
             "shap_reason_codes": case.shap_reason_codes or [],
         },
         "gateway_health": health,
-        "actions": [_action_dict(action) for action in actions],
-        "audit_trail": [_audit_dict(audit) for audit in audits],
-        "approvals": [_approval_dict(approval) for approval in approvals],
+        "actions": [_action_dict(action) if privileged else dict(_action_dict(action), input_state={}, output_result={}) for action in actions],
+        "audit_trail": [_audit_dict(audit) if privileged else dict(_audit_dict(audit), input_summary="", output_summary="", reasoning="", guardrails_applied=[]) for audit in audits],
+        "approvals": [dict(_approval_dict(approval), approved_by=None) for approval in approvals],
         "timeline": timeline,
     }
 
@@ -284,7 +291,7 @@ async def experiment_results(experiment_id: str, db: AsyncSession = Depends(get_
     )
 
 
-@app.post("/api/approvals/{approval_id}/approve")
+@app.post("/api/approvals/{approval_id}/approve", dependencies=[Depends(require_operator)])
 async def approve(
     approval_id: str, body: ApprovalRequest, db: AsyncSession = Depends(get_db)
 ) -> dict:
@@ -292,7 +299,7 @@ async def approve(
     if _is_expired(approval.expires_at):
         raise HTTPException(status_code=409, detail="Approval request has expired")
     approval.status = "APPROVED"
-    approval.approved_by = body.approved_by
+    approval.approved_by = "operator"
     approval.approved_at = datetime.now(timezone.utc)
     approval.decision_channel = "api"
     await db.commit()
@@ -300,7 +307,7 @@ async def approve(
     return {"approval_id": approval_id, "status": approval.status, "queued": queued}
 
 
-@app.post("/api/approvals/{approval_id}/reject")
+@app.post("/api/approvals/{approval_id}/reject", dependencies=[Depends(require_operator)])
 async def reject(approval_id: str, db: AsyncSession = Depends(get_db)) -> dict:
     approval = await _get_approval_or_404(approval_id, db)
     approval.status = "REJECTED"
@@ -309,7 +316,7 @@ async def reject(approval_id: str, db: AsyncSession = Depends(get_db)) -> dict:
     return {"approval_id": approval_id, "status": approval.status}
 
 
-@app.post("/api/simulate/batch")
+@app.post("/api/simulate/batch", dependencies=[Depends(limit)])
 async def simulate_batch(
     body: BatchSimulationRequest, db: AsyncSession = Depends(get_db)
 ) -> dict:
@@ -352,7 +359,7 @@ async def simulate_batch(
     return {"created": len(case_ids), "queued": queued, "case_ids": case_ids}
 
 
-@app.post("/api/simulate/outage")
+@app.post("/api/simulate/outage", dependencies=[Depends(require_operator)])
 async def simulate_outage(body: OutageSimulationRequest) -> dict:
     redis_client = app.state.redis
     if redis_client is None:

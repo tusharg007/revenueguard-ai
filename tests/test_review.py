@@ -66,3 +66,13 @@ class Review(unittest.IsolatedAsyncioTestCase):
             if source:
                 self.assertEqual(row.failure_source.lower(), "bank")
         self.assertEqual((await self.send(amount="bad")).json()["status"], "review")
+
+    async def test_02_auth(self):
+        for path in ["approvals/a/approve", "approvals/a/reject", "simulate/outage"]:
+            self.assertEqual((await self.api.post("/api/"+path, json={"approved_by":"x"})).status_code, 401)
+        await self.send(email="person@example.com")
+        response = await self.api.get("/api/cases/"+(await self.case()).case_id)
+        self.assertNotIn("person@", response.text)
+        with patch("backend.webhooks.checkout_api.create_order") as create:
+            await self.api.get("/api/razorpay/status")
+            create.assert_not_called()

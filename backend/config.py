@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    OPERATOR_TOKEN: str = ''
     # LLM Configuration (Groq primary, OpenRouter fallback)
     GROQ_API_KEY: str = ""
     OPENROUTER_API_KEY: str = ""
