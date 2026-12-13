@@ -64,6 +64,7 @@ async def run(upgrade):
     settings = get_settings()
     settings.DATABASE_URL = f"postgresql://postgres@127.0.0.1:55182/{name}"
     settings.REDIS_URL = f"redis://127.0.0.1:16382/{index}"
+    settings.HIGH_VALUE_THRESHOLD = 5_000_000
     settings.RUN_WORKER = False
     settings.EXPERIMENT_VARIANT_PCT = 0
     settings.QUIET_HOURS_START = settings.QUIET_HOURS_END = 0
@@ -170,10 +171,11 @@ async def run(upgrade):
         batch = await api.post("/api/simulate/batch", json={"count": 1})
         cid = batch.json()["case_ids"][0]
         assert await queue.blmove("recovery_queue", "processing", 1, "RIGHT", "LEFT") == cid
-        await queue.set("lease:" + cid, "former-worker", px=400)
+        await queue.set("lease:" + cid, "former-worker", ex=60)
         await worker.rescue(queue)
         assert await queue.llen("processing") == 1
-        await asyncio.sleep(.5)
+        await queue.pexpire("lease:" + cid, 1)
+        await asyncio.sleep(.05)
         await queue.lpush("recovery_queue", "missing-case")
         previous = await queue.get("worker:heartbeat")
 
