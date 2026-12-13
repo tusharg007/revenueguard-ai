@@ -97,3 +97,9 @@ class Review(unittest.IsolatedAsyncioTestCase):
         await self.send(id="pay_c")
         third = await self.db.scalar(select(RecoveryCase).filter_by(external_payment_id="pay_c"))
         self.assertTrue(third.customer_data["opted_out"])
+
+    async def test_05_signature(self):
+        with patch.object(get_settings(), "RAZORPAY_WEBHOOK_SECRET", ""):
+            self.assertGreaterEqual((await self.api.post("/webhooks/razorpay", json={})).status_code, 400)
+        await self.send()
+        self.assertEqual((await self.send()).json()["status"], "duplicate")

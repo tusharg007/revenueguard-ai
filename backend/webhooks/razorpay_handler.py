@@ -1,7 +1,8 @@
 from backend.history import refresh_history
 import json
 import logging
-from uuid import uuid4
+import hashlib
+from sqlalchemy.exc import IntegrityError
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -39,15 +40,19 @@ async def handle_razorpay_webhook(
 
     # 1. Read raw body BEFORE any JSON parsing
     raw_body = await request.body()
-    raw_body_str = raw_body.decode("utf-8")
+    if not settings.RAZORPAY_WEBHOOK_SECRET:
+        return JSONResponse(status_code=503, content={"ok": False})
+    try:
+        raw_body_str = raw_body.decode("utf-8")
+    except UnicodeDecodeError:
+        return JSONResponse(status_code=400, content={"ok": False})
 
     # 2. Verify signature when webhook verification is configured.
     signature = request.headers.get("X-Razorpay-Signature", "")
     if settings.RAZORPAY_WEBHOOK_SECRET and signature:
         try:
             verify_webhook_signature(raw_body_str, signature)
-        except Exception as e:
-            logger.warning(f"Webhook signature verification failed: {e}")
+        except Exception:
             return JSONResponse(
                 status_code=400,
                 content={"ok": False, "error": "Invalid signature"},
@@ -65,17 +70,9 @@ async def handle_razorpay_webhook(
         return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid JSON"})
 
     # 4. Idempotency check via event ID
-    razorpay_event_id = (
-        event.get("event_id")
-        or request.headers.get("x-razorpay-event-id")
-        or str(uuid4())
-    )
-
-    existing = await db.execute(
-        select(WebhookEvent).where(WebhookEvent.razorpay_event_id == razorpay_event_id)
-    )
-    if existing.scalar_one_or_none():
-        return {"ok": True, "status": "duplicate"}
+    if not isinstance(event, dict):
+        return JSONResponse(status_code=400, content={"ok": False})
+    razorpay_event_id = request.headers.get("x-razorpay-event-id") or hashlib.sha256(raw_body).hexdigest()
 
     # 5. Persist webhook event
     event_type = event.get("event", "unknown")
@@ -95,6 +92,14 @@ async def handle_razorpay_webhook(
         signature_valid=True,
     )
     db.add(webhook_record)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        previous = await db.scalar(select(WebhookEvent).filter_by(razorpay_event_id=razorpay_event_id))
+        if previous is None:
+            raise
+        return {"ok": True, "status": "duplicate"}
 
     # 6. If payment.failed, create recovery case and enqueue
     if event_type == "payment.failed":
@@ -140,8 +145,8 @@ async def handle_razorpay_webhook(
             )
             if not await enqueue_recovery_case(redis_client, normalized.case_id):
                 logger.warning("Redis enqueue failed after retries for %s", normalized.case_id)
-        except Exception as e:
-            logger.warning(f"Redis enqueue failed (will process later): {e}")
+        except Exception:
+            logger.warning("Queue unavailable")
         finally:
             if redis_client is not None:
                 await redis_client.aclose()
