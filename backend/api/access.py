@@ -19,7 +19,7 @@ def require_operator(x_operator_token: str = Header("")) -> None:
 async def limit(request: Request):
     redis = request.app.state.redis
     bucket = int(time.time() // 60)
-    key = f"limit:{request.url.path}:{request.client.host}:{bucket}"
+    key = f"limit:{request.scope['route'].path}:{request.client.host}:{bucket}"
     try:
         count = await redis.incr(key)
         if count == 1:

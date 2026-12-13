@@ -113,20 +113,29 @@ class Review(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(trace["duplicates"], int(expected))
 
     async def test_07_approval(self):
-        await self.send()
+        await self.send(email="test@example.com", contact="FAKE")
         row = await self.case()
         now = datetime.now(timezone.utc)
         with patch.object(get_settings(), "OPERATOR_TOKEN", "operator", create=True):
             for i, decision in enumerate(["reject", "approve"]):
+                await self.db.refresh(row)
                 row.status = "escalated"
                 self.db.add(RecoveryApproval(case_id=row.case_id, approval_id=str(i), payment_id="p",
                     amount_paise=row.amount_paise, requested_action="payment_link",
-                    agent_recommendation="", expires_at=now+timedelta(hours=2)))
+                    proposal={"action_type":"payment_link"}, agent_recommendation="", expires_at=now+timedelta(hours=2)))
                 await self.db.commit()
                 for verb, expected in [(decision, 200), ("approve", 409)]:
                     r = await self.api.post(f"/api/approvals/{i}/{verb}", json={"approved_by":"x"},
                         headers={"X-Operator-Token":"operator"})
                     self.assertEqual(r.status_code, expected)
+        with (patch("backend.worker.enrich_with_health", AsyncMock(return_value={"gateway_health":{"state":"closed"}})),
+              patch.object(get_settings(), "QUIET_HOURS_START", 0),
+              patch.object(get_settings(), "QUIET_HOURS_END", 0),
+              patch("backend.integrations.razorpay_client.create_payment_link", return_value={}) as link):
+            await process_case(row.case_id)
+            await process_case(row.case_id)
+            link.assert_called_once()
+            self.assertEqual(link.call_args.args[0], 7500000)
 
     async def test_06_recovery(self):
         await self.send()
@@ -208,3 +217,115 @@ class Review(unittest.IsolatedAsyncioTestCase):
         first.send_json.side_effect = join
         manager.connections.add(first)
         await manager.broadcast({})
+
+    async def test_cooldown(self):
+        from backend.guardrails.policy_engine import policy_check_node
+        result = await policy_check_node(dict(case_data=dict(amount_paise=12000,
+            last_retry_at=datetime.now(timezone.utc)), strategy={"action_type":"smart_retry"}))
+        self.assertEqual(result["strategy"]["action_type"], "defer")
+        self.assertGreaterEqual(result["strategy"]["retry_delay_seconds"], 86399)
+
+    async def test_simulated_batch(self):
+        from backend.worker import sweep
+        main.app.state.redis.incr.return_value = 1
+        with (patch.object(get_settings(), "EXPERIMENT_VARIANT_PCT", 100),
+              patch("backend.agents.health_node._get_monitor") as monitor,
+              patch("backend.agents.diagnosis_node.get_llm") as model,
+              patch("backend.integrations.razorpay_client.create_payment_link") as link):
+            monitor.return_value.get_unified_health = AsyncMock(side_effect=TimeoutError)
+            result = await self.api.post("/api/simulate/batch", json={"count": 5})
+            self.assertEqual(result.status_code, 200)
+            for cid in result.json()["case_ids"]:
+                self.assertTrue(await process_case(cid))
+            model.assert_not_called()
+            link.assert_not_called()
+            await sweep(main.app.state.redis)
+
+    async def test_open_and_close(self):
+        from backend.gateway_health.circuit_breaker import GatewayCircuitBreaker
+        client = AsyncMock()
+        saved = {}
+        client.get.side_effect = saved.get
+        client.set.side_effect = saved.__setitem__
+        breaker = GatewayCircuitBreaker(client)
+        args = ("SBI","upi",dict(sample_size=60,technical_failure_rate=1))
+        with patch("backend.gateway_health.circuit_breaker.time") as clock:
+            clock.time.return_value = 100
+            self.assertEqual((await breaker.evaluate(*args)).value, "open")
+            clock.time.return_value = 701
+            self.assertEqual((await breaker.evaluate(*args)).value, "half_open")
+            for _ in range(2):
+                await breaker.record_probe_result("SBI","upi",True)
+            self.assertEqual((await breaker.evaluate(*args)).value, "closed")
+
+    async def test_link_outcome_and_reward(self):
+        from backend.db.orm_models import RecoveryActionRecord
+        from backend.ml.channel_bandit import load_bandit
+        await self.send()
+        case = await self.case()
+        case.status = "executing"
+        self.db.add(RecoveryActionRecord(case_id=case.case_id, action_type="nudge_email",
+            channel="email", idempotency_key="one"))
+        await self.db.commit()
+        payload = {"event":"payment_link.paid", "payload":{"payment_link":{"entity":{
+            "amount_paid":7500000, "currency":"INR", "notes":{"case_id":case.case_id}}}}}
+        raw = json.dumps(payload).encode()
+        signature = hmac.new(b"fixture", raw, hashlib.sha256).hexdigest()
+        for _ in range(2):
+            r = await self.api.post("/webhooks/razorpay", content=raw,
+                                    headers={"X-Razorpay-Signature":signature})
+            self.assertEqual(r.status_code, 200)
+        self.assertEqual((await self.case()).status, "recovered")
+        bandit, counts, _ = await load_bandit(self.db, "real:en_low_nowa")
+        self.assertEqual(counts, {"email":[1,0]})
+        self.assertEqual(bandit.select_channel("real:en_low_nowa", ["email"]), "email")
+
+    async def test_quiet_hours(self):
+        from backend.guardrails.policy_engine import policy_check_node
+        class Night(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026,1,1,16,30,tzinfo=timezone.utc).astimezone(tz)
+        with patch("backend.guardrails.policy_engine.datetime", Night):
+            result = await policy_check_node(dict(case_data=dict(amount_paise=12000),
+                                                  strategy={"action_type":"nudge_email"}))
+        self.assertEqual(result["strategy"]["action_type"], "defer")
+        self.assertAlmostEqual(result["strategy"]["retry_delay_seconds"], 11*3600, delta=1)
+
+    async def test_19_ci(self):
+        self.assertIn("pull_request:", Path(".github/workflows/retrain.yml").read_text())
+        self.assertIn("USER ", Path("Dockerfile").read_text())
+
+    async def test_schedule(self):
+        from backend.worker import sweep
+        from backend.db.orm_models import RecoveryActionRecord
+        await self.send()
+        case = await self.case()
+        case.status = "executing"
+        case.due_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self.db.add(RecoveryActionRecord(case_id=case.case_id, action_type="smart_retry",
+            status="scheduled", idempotency_key="schedule"))
+        await self.db.commit()
+        await sweep(main.app.state.redis)
+        action = await self.db.scalar(select(RecoveryActionRecord))
+        self.assertEqual(action.status, "simulated")
+        self.assertIsNone((await self.case()).recovered_at)
+
+    async def test_limit(self):
+        main.app.state.redis.incr.return_value = 6
+        self.assertEqual((await self.api.post("/api/simulate/batch", json={"count":5})).status_code, 429)
+        main.app.state.redis.incr.return_value = 1
+        self.assertEqual((await self.api.post("/api/simulate/batch", json={"count":51})).status_code, 422)
+
+    async def test_explicit_simulation(self):
+        main.app.state.redis.incr.return_value = 1
+        result = await self.api.post("/api/simulate/batch", json={"count":1})
+        cid = result.json()["case_ids"][0]
+        with patch.object(get_settings(), "OPERATOR_TOKEN", "operator"):
+            response = await self.api.post(f"/api/simulate/{cid}/recovered",
+                                           headers={"X-Operator-Token":"operator"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["simulated"])
+        metrics = await main.metrics(self.db)
+        self.assertGreater(metrics["simulated_recovered_paise"], 0)
+        self.assertEqual(metrics["revenue_recovered_paise"], 0)

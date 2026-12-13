@@ -79,7 +79,7 @@ export default function CaseDetailPage({ caseId }: { caseId: string }) {
           {/* Recovery State */}
           <Card>
             <CardHeader>
-              <h2 className="font-semibold">Recovery state</h2>
+              <h2 className="font-semibold">Recovery state {data.case.simulated && "· Simulated"}</h2>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex items-center justify-between">
@@ -146,7 +146,7 @@ export default function CaseDetailPage({ caseId }: { caseId: string }) {
                 {pendingApprovals.map((approval) => (
                   <div key={approval.approval_id} className="space-y-3">
                     <div className="flex items-center justify-between text-xs text-zinc-500">
-                      <span>Approval ID: {approval.approval_id}</span>
+                      <span>{titleCase(approval.requested_action)} · {approval.approval_id}</span>
                       <span>Expires: {formatDate(approval.expires_at)}</span>
                     </div>
                     <div className="flex gap-3">
@@ -232,7 +232,7 @@ export default function CaseDetailPage({ caseId }: { caseId: string }) {
           <CardHeader>
             <div className="flex items-center gap-2">
               <ReceiptText size={17} className="text-teal-700" />
-              <h2 className="font-semibold">Recovery actions</h2>
+              <h2 className="font-semibold">Recovery actions · retries and nudges simulated</h2>
             </div>
           </CardHeader>
           <CardContent className="space-y-3">

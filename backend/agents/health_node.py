@@ -44,13 +44,14 @@ async def enrich_with_health(state: RecoveryState) -> dict:
         snapshot = await _get_monitor().get_unified_health(bank, rail, external=not case.get("simulated"))
     except Exception as exc:
         fallback_reason = (
-            f"Gateway health unavailable ({type(exc).__name__}); healthy default used."
+            f"Gateway health unavailable ({type(exc).__name__}); deferring recovery."
         )
         snapshot = GatewayHealthSnapshot(
             bank=bank,
             rail=rail,
-            state=GatewayHealthState.CLOSED,
-            success_rate=0.95,
+            state=GatewayHealthState.OPEN,
+            recommended_action="DEFER", retry_after_seconds=600,
+            success_rate=0.0,
             technical_failure_rate=0.0,
             baseline_success_rate=0.95,
             sample_size=0,

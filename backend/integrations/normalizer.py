@@ -83,7 +83,7 @@ def normalize_razorpay_event(raw_event: dict) -> NormalizedFailureEvent:
     error_code = (payment_entity.get("error_code") or "UNKNOWN_ERROR")
     error_description = (payment_entity.get("error_description") or "Payment failed")
 
-    case_id = f"REC-{uuid4().hex[:8].upper()}"
+    case_id = f"REC-{uuid4().hex.upper()}"
 
     # Build customer profile from available data
     contact = payment_entity.get("contact") or None

@@ -53,6 +53,11 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> bool | 
             return True
         try:
             case.status = EventStatus.TRIAGING.value
+            if db.get_bind().dialect.name == "postgresql":
+                from sqlalchemy import text
+                for identity in sorted({case.customer_id, case.external_order_id or case.customer_id}):
+                    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:identity))"),
+                                     {"identity": identity})
             await refresh_history(db, case)
             approval = await _active_approval(case_id, db)
             state = _build_state(case, approval)
@@ -121,6 +126,13 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> bool | 
 async def sweep(redis_client):
     now = datetime.now(timezone.utc)
     async with database.async_session_maker() as db:
+        expired = await db.scalars(update(RecoveryApproval).where(
+            RecoveryApproval.status == "PENDING", RecoveryApproval.expires_at <= now)
+            .values(status="EXPIRED").returning(RecoveryApproval.case_id))
+        for cid in expired:
+            await db.execute(update(RecoveryCase).filter_by(case_id=cid, status="escalated")
+                             .values(status="stopped"))
+            db.add(AuditLog(case_id=cid, agent_name="worker", step="approval", output_summary="EXPIRED"))
         due = (await db.scalars(select(RecoveryCase).where(RecoveryCase.due_at <= now)
                                  .limit(100).with_for_update(skip_locked=True))).all()
         for row in due:
@@ -241,7 +253,7 @@ def _build_state(case: RecoveryCase, approval: RecoveryApproval | None) -> dict:
             "reason": case.failure_reason,
             "error_code": case.error_code,
             "error_description": context.get("error_description", ""),
-            "customer": stored_customer,
+            "customer": dict(stored_customer, customer_id=case.customer_id),
             "merchant_id": case.merchant_id,
             "metadata": context.get("metadata", {}),
             "timestamp": case.created_at,
@@ -296,6 +308,7 @@ async def _persist_result(case: RecoveryCase, result: dict, db) -> None:
     if health:
         db.add(
             GatewayHealthRecord(
+                case_id=case.case_id,
                 bank=str(health.get("bank", "unknown")),
                 rail=str(health.get("rail", "unknown")),
                 state=str(health.get("state", "closed")),

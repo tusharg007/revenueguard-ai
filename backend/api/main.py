@@ -23,7 +23,7 @@ from backend.db.database import Base, get_db
 from backend.db.orm_models import (
     AuditLog, OptOut,
     Experiment,
-    GatewayHealthRecord,
+    GatewayHealthRecord, ChannelBanditState,
     RecoveryActionRecord,
     RecoveryApproval,
     RecoveryCase,
@@ -43,10 +43,6 @@ from data.generator import SyntheticDataGenerator
 from backend.api.access import require_operator, operator, limit
 
 connections = ConnectionManager()
-
-
-class ApprovalRequest(BaseModel):
-    approved_by: str = Field(min_length=1, max_length=255)
 
 
 class BatchSimulationRequest(BaseModel):
@@ -88,13 +84,8 @@ async def lifespan(app: FastAPI):
         socket_connect_timeout=2.0,
         socket_timeout=5.0,
     )
-    try:
-        await candidate.ping()
-    except Exception:
-        await candidate.aclose()
-    else:
-        app.state.redis = candidate
-        app.state.event_listener = asyncio.create_task(relay_redis_events(candidate, connections))
+    app.state.redis = candidate
+    app.state.event_listener = asyncio.create_task(relay_redis_events(candidate, connections))
 
     worker = asyncio.create_task(supervise_worker()) if get_settings().RUN_WORKER else None
     try:
@@ -213,14 +204,17 @@ async def get_case(case_id: str, privileged: bool = Depends(operator), db: Async
 @app.get("/api/metrics")
 async def metrics(db: AsyncSession = Depends(get_db)) -> dict:
     total_events = int((await db.scalar(select(func.count()).select_from(RecoveryCase))) or 0)
+    real_count = await db.scalar(select(func.count()).select_from(RecoveryCase).filter_by(simulated=False))
+    simulated_amount = await db.scalar(select(func.sum(RecoveryCase.recovered_amount_paise))
+                                       .filter_by(simulated=True))
     outcomes = await db.scalar(select(func.count()).select_from(RecoveryCase)
-                               .where(RecoveryCase.status.in_(["timed_out", "recovered"])))
+                               .filter_by(simulated=False).where(RecoveryCase.status.in_(["timed_out", "recovered"])))
     revenue_at_risk_query = select(func.coalesce(func.sum(RecoveryCase.amount_paise), 0))
     revenue_at_risk = int((await db.scalar(revenue_at_risk_query)) or 0)
     revenue_recovered = int(
         (
             await db.scalar(
-                select(func.coalesce(func.sum(RecoveryCase.recovered_amount_paise), 0))
+                select(func.coalesce(func.sum(RecoveryCase.recovered_amount_paise), 0)).filter_by(simulated=False)
             )
         )
         or 0
@@ -229,7 +223,7 @@ async def metrics(db: AsyncSession = Depends(get_db)) -> dict:
         (
             await db.scalar(
                 select(func.count()).select_from(RecoveryCase).where(
-                    RecoveryCase.status == EventStatus.RECOVERED.value
+                    RecoveryCase.status == EventStatus.RECOVERED.value, RecoveryCase.simulated.is_(False)
                 )
             )
         )
@@ -254,11 +248,13 @@ async def metrics(db: AsyncSession = Depends(get_db)) -> dict:
         for arm, total, recovered in grouped.all()
     }
     return {
+        "channel_feedback": bool(await db.scalar(select(ChannelBanditState.id).limit(1))),
         "outcome_count": outcomes,
         "total_events": total_events,
         "revenue_at_risk_paise": revenue_at_risk,
         "revenue_recovered_paise": revenue_recovered,
-        "recovery_rate": recovered_cases / total_events if total_events else 0.0,
+        "simulated_recovered_paise": simulated_amount or 0,
+        "recovery_rate": recovered_cases / real_count if real_count else 0.0,
         "by_experiment_arm": by_arm,
     }
 
@@ -271,7 +267,10 @@ async def gateway_health() -> dict:
     aggregator = GatewayHealthAggregator(redis_client)
     circuit_breaker = GatewayCircuitBreaker(redis_client)
     monitor = DowntimeMonitor(aggregator, circuit_breaker)
-    stats = await aggregator.get_all_banks_health()
+    try:
+        stats = await aggregator.get_all_banks_health()
+    except Exception:
+        return {"items": [], "available": False}
     snapshots = [
         (await monitor.get_unified_health(item["bank"], item["rail"])).model_dump(mode="json")
         for item in stats
@@ -320,7 +319,7 @@ async def opt_out(customer_id: str, db: AsyncSession = Depends(get_db)):
 
 @app.post("/api/approvals/{approval_id}/approve", dependencies=[Depends(require_operator)])
 async def approve(
-    approval_id: str, body: ApprovalRequest, db: AsyncSession = Depends(get_db)
+    approval_id: str, db: AsyncSession = Depends(get_db)
 ) -> dict:
     return await decide(approval_id, "APPROVED", db)
 
@@ -349,6 +348,21 @@ async def decide(approval_id, status, db):
     await db.commit()
     queued = status == "APPROVED" and await enqueue_recovery_case(app.state.redis, cid)
     return {"approval_id": approval_id, "status": status, "queued": queued}
+
+
+@app.post("/api/simulate/{case_id}/recovered", dependencies=[Depends(require_operator), Depends(limit)])
+async def simulated_outcome(case_id: str, db: AsyncSession = Depends(get_db)):
+    from backend.ml.channel_bandit import feedback
+    row = await db.scalar(select(RecoveryCase).filter_by(case_id=case_id, simulated=True).with_for_update())
+    if not row or row.status in {"escalated", "stopped", "recovered"}:
+        raise HTTPException(409, "Requires an eligible simulated case")
+    await feedback(db, row, True)
+    row.recovered_amount_paise = row.amount_paise
+    row.recovered_at = datetime.now(timezone.utc)
+    row.status = "recovered"
+    row.due_at = None
+    db.add(AuditLog(case_id=case_id, agent_name="operator", step="simulated_recovery"))
+    return {"simulated": True, "status": row.status}
 
 
 @app.post("/api/simulate/batch", dependencies=[Depends(limit)])
@@ -458,12 +472,9 @@ async def _emit(event: dict) -> None:
 
 
 async def _case_gateway_health(case_id: str, db: AsyncSession) -> dict | None:
-    query = select(GatewayHealthRecord).order_by(GatewayHealthRecord.created_at.desc())
-    records = (await db.execute(query)).scalars().all()
-    for record in records:
-        if record.snapshot_data.get("case_id") == case_id:
-            return record.snapshot_data
-    return None
+    return await db.scalar(select(GatewayHealthRecord.snapshot_data)
+                           .filter_by(case_id=case_id)
+                           .order_by(GatewayHealthRecord.created_at.desc()).limit(1))
 
 
 def _case_summary(case: RecoveryCase) -> dict:
@@ -535,6 +546,7 @@ def _audit_dict(audit: AuditLog) -> dict:
 
 def _approval_dict(approval: RecoveryApproval) -> dict:
     return {
+        "requested_action": approval.requested_action,
         "approval_id": approval.approval_id,
         "status": approval.status,
         "approved_by": approval.approved_by,

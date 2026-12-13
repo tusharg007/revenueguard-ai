@@ -95,8 +95,8 @@ async def handle_razorpay_webhook(
     webhook_record = WebhookEvent(
         razorpay_event_id=razorpay_event_id,
         event_type=event_type,
-        payment_id=payment_entity.get("id"),
-        order_id=order_id,
+        payment_id=str(payment_entity.get("id") or "")[:255] or None,
+        order_id=str(order_id or "")[:255] or None,
         raw_payload=event,
         signature_valid=True,
     )
@@ -136,12 +136,21 @@ async def handle_razorpay_webhook(
                         case.due_at = None
                         webhook_record.case_id = case.case_id
                 except IntegrityError:
-                    pass
+                    if not await db.get(RecoveryCredit, ref):
+                        raise
 
     # 6. If payment.failed, create recovery case and enqueue
     if event_type == "payment.failed":
         try:
             normalized = normalize_razorpay_event(event)
+            if not 0 < normalized.amount_paise <= 2_147_483_647 or any(
+                len(field or "") > limit for field, limit in [
+                    (normalized.customer.customer_id, 100), (normalized.error_code, 100),
+                    (normalized.reason, 255), (normalized.currency, 10), (normalized.merchant_id, 100),
+                    (normalized.external_order_id, 255), (normalized.external_payment_id, 255),
+                    (normalized.metadata["payment_method"], 50), (normalized.metadata["bank_name"], 50)]
+            ):
+                raise ValueError("Payment outside storage bounds")
         except (AttributeError, TypeError, ValueError, KeyError):
             webhook_record.event_type = "payment.failed.review"
             await db.commit()
@@ -172,6 +181,7 @@ async def handle_razorpay_webhook(
         webhook_record.case_id = case.case_id
         db.add(case)
         await db.commit()
+        await telemetry(request, payment_entity, event_type)
 
         # Enqueue to Redis for background processing
         redis_client = None
@@ -189,8 +199,9 @@ async def handle_razorpay_webhook(
             if redis_client is not None:
                 await redis_client.aclose()
 
-    await db.commit()
-    await telemetry(request, payment_entity, event_type)
+    else:
+        await db.commit()
+        await telemetry(request, payment_entity, event_type)
     return {"ok": True}
 
 

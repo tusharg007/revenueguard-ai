@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 
 from scipy.stats import chisquare
-from statsmodels.stats.proportion import proportions_ztest
 
 
 class ExperimentAnalyzer:
@@ -33,13 +32,10 @@ class ExperimentAnalyzer:
         srm_chi_square, srm_p_value = self._sample_ratio_metrics(
             control_total, variant_total, variant_pct
         )
-        z_stat, p_value = self._recovery_test(
-            control_recovered, control_total, variant_recovered, variant_total
-        )
         standard_error = self._standard_error(
             control_rate, control_total, variant_rate, variant_total
         )
-        if standard_error:
+        if standard_error and control_total and variant_total:
             z_stat = absolute_lift / standard_error
             p_value = math.erfc(abs(z_stat) / math.sqrt(2))
         else:
@@ -104,22 +100,6 @@ class ExperimentAnalyzer:
             f_exp=[total * (100-variant_pct)/100, total * variant_pct/100],
         )
         return float(result.statistic), float(result.pvalue)
-
-    @staticmethod
-    def _recovery_test(
-        control_recovered: int,
-        control_total: int,
-        variant_recovered: int,
-        variant_total: int,
-    ) -> tuple[float, float]:
-        if control_total == 0 or variant_total == 0:
-            return 0.0, 1.0
-        z_stat, p_value = proportions_ztest(
-            [variant_recovered, control_recovered],
-            [variant_total, control_total],
-            alternative="two-sided",
-        )
-        return float(z_stat), float(p_value)
 
     @staticmethod
     def _standard_error(

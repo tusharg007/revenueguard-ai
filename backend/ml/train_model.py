@@ -139,8 +139,8 @@ def main() -> None:
     calibration_scores = champion.predict_proba(_feature_matrix(calibration, feature_names))[:, 1:]
     calibrator = LogisticRegression().fit(calibration_scores,
         [int(event["ground_truth"]["is_recoverable"]) for event in calibration])
-    joblib.dump(calibrator, MODEL_DIR / "calibration.joblib")
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    joblib.dump(calibrator, MODEL_DIR / "calibration.joblib")
     joblib.dump(champion, MODEL_DIR / "recovery_model.joblib")
     joblib.dump(explainer, MODEL_DIR / "shap_explainer.joblib")
     joblib.dump(label_encoders, MODEL_DIR / "label_encoders.joblib")

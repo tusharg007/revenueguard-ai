@@ -127,6 +127,7 @@ class GatewayHealthRecord(Base):
     success_rate: Mapped[float] = mapped_column(Float, nullable=False)
     technical_failure_rate: Mapped[float] = mapped_column(Float, default=0.0)
     sample_size: Mapped[int] = mapped_column(Integer, default=0)
+    case_id: Mapped[str | None] = mapped_column(String(50), index=True)
     snapshot_data: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_now)
 
