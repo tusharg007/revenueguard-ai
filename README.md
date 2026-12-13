@@ -126,17 +126,25 @@ Offline evaluation uses 523 synthetic events committed with the repository.
 
 | Metric | Result |
 |---|---:|
-| AUC-ROC | **0.78** |
-| Precision | **74.5%** |
-| Recall | **73.2%** |
-| F1 score | **73.8%** (marking every event recoverable would score 70.9%) |
-| Treatment recovery rate | 44.3% (122 cases) |
-| Control recovery rate | 37.7% (401 cases) |
-| Absolute lift | +6.6 percentage points (95% interval -3.4 to +16.6) |
-| One-sided p-value | 0.095, **not statistically significant** |
-| Sample-ratio-mismatch check | Pass (chi-square 3.62, p 0.057) |
+The later **rule-simulation** result of +6.6 points is also withdrawn. It used a separate decision function and different recovery opportunities by arm. The published video contains earlier withdrawn figures.
 
-Labels and recovery outcomes are simulated by the data generator, so these numbers show how well the model recovers the generator's rules, not real payment behaviour.
+Both arms now run through [LangGraph](backend/agents/graph.py) on each of the same 523 events. The [offline runner](evals/batch_runner.py) fixes the clock at midday IST, replaces provider calls with cached model replies and simulated health, and runs the policy and approval gates. Its strategy stub proposes an email nudge. Channel selection and deterministic overrides still apply. Each eligible intervention gets the same illustrative 50% chance on recoverable events and the same random draw per pair. Pending, deferred and stopped cases get no immediate credit.
+
+| Offline measure | Control | Treatment |
+|---|---:|---:|
+| Simulated recoveries | 76/523 | 76/523 |
+| Recovery rate | 14.53% | 14.53% |
+
+The difference was **0.0 percentage points** under these assumptions. The simulation measures a single decision. It cannot estimate merchant impact or the incremental value of a live LLM. Dashboard statistics use customer assignment and a two-sided test on case counts. Repeated customers and simulated cases limit inference.
+
+| Recoverability prediction | Precision | Recall | F1 | Brier loss ↓ |
+|---|---:|---:|---:|---:|
+| Calibrated model | 68.8% | 81.5% | 74.6% | 0.1986 |
+| Training-set rate by failure reason | 68.5% | 85.7% | 76.2% | 0.1826 |
+
+The simpler comparator did better on F1 and probability error. Customer history is missing on many webhooks. Gateway health and attempt limits affect action selection separately from scoring. SHAP explains the underlying tree before calibration.
+
+Run `python -m backend.ml.train_model` then `python -m evals.batch_runner`. Synthetic training timestamps depend on the run date.
 
 Reproducible artifacts:
 
@@ -160,11 +168,20 @@ Reproducible artifacts:
 | Payments | Official Razorpay Python SDK and signed webhooks |
 | Hosting | Vercel frontend, Render API, Neon Postgres, Upstash Redis |
 
+## Operator setup and recovery outcomes
+
+- Set a server-only `OPERATOR_TOKEN` and use the `X-Operator-Token` header for approvals, rejection, outages, test orders, customer details and consent changes. Public details are masked. Use `PUT /api/opt-outs/{customer_id}` to suppress recovery. Identity uses the provider or notes customer ID, then a contact hash. Missing identifiers limit matching. WhatsApp requires explicit eligibility.
+- Public batches allow up to 50 cases and five calls per client per minute. They use local simulated recommendations. Nudges and retry attempts are simulated. Link notifications default off via `ENABLE_LINK_NOTIFY`. A non-simulated link can call Razorpay. Use test credentials only for the demo.
+- Subscribe to `payment.failed`, `payment.captured`, `order.paid` and `payment_link.paid`. Set `RAZORPAY_WEBHOOK_SECRET`. Matching signed events credit full amounts by order or case note. Sandbox configuration status does not check connectivity. The trace shows accepted events for that order.
+- Operators can record an explicit synthetic outcome with `POST /api/simulate/{case_id}/recovered`. The dashboard separates simulated amounts from signed outcomes, which may include test payments. Experiment counts include simulations.
+- Gateway health uses recent signed payment outcomes and operator outage injections. Unknown banks remain unknown. Provider downtime lookup is best effort. Channel selection is warm-started, not learning yet until the first nudge outcome. Recovery or timeout updates segment counts separately for simulation. Since delivery is simulated, attribution cannot establish channel effectiveness.
+- Existing PostgreSQL installations require [the upgrade script](docs/upgrade.sql) before startup. Review legacy approvals without stored proposals and existing executing cases without due dates manually. Use Redis 6.2+ with blocking moves, locks and transactions. Run the standalone worker or enable `RUN_WORKER` in the API. Check `worker_heartbeat` on `/api/health`. Inspect Redis list `dead` and reconcile pending provider requests before repeating any link.
+
 ## Run locally
 
 ### Prerequisites
 
-- Python 3.11
+- Python 3.12
 - Node.js 20 and npm
 - Docker Desktop, for PostgreSQL and Redis
 - Optional: Groq and Razorpay test credentials for the full agent and checkout paths
@@ -271,7 +288,7 @@ Register the Razorpay test webhook at:
 
     https://revenueguard-ai-2.onrender.com/webhooks/razorpay
 
-Enable the **payment.failed** event and use the same signing secret as **RAZORPAY_WEBHOOK_SECRET**.
+Enable all four events listed under operator setup and use the same signing secret as **RAZORPAY_WEBHOOK_SECRET**.
 
 ## Safety and trust
 
@@ -286,10 +303,9 @@ Enable the **payment.failed** event and use the same signing secret as **RAZORPA
 ## Honest limitations
 
 - The hosted free API can cold-start.
-- A continuously running worker is not included in the free Render web service; the demo worker is run separately.
-- Thompson Sampling needs sustained outcome history to converge; the hackathon build is warm-started.
+- The embedded worker sleeps when the web service sleeps. Delayed work resumes on wake.
 - Customer delivery integrations remain sandbox/simulated where provider approval is required.
-- Database migrations should replace **create_all** before production use.
+- Before production, baseline the upgraded schema in Alembic, test upgrades on a database copy and replace startup create_all with a migration release step.
 
 ## Repository map
 

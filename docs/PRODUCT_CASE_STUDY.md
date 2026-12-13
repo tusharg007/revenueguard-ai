@@ -111,7 +111,7 @@ A local failure can be worth retrying; a rail-wide failure calls for restraint. 
 
 ### Audit trail and experiment assignment
 
-Persisted reason codes, decisions, actions, and approvals make individual cases reviewable. Stable per-case assignment makes the aggregate comparison reproducible. A future merchant experiment should assess customer-level assignment to reduce cross-case interference.
+Persisted reason codes, decisions, actions, and approvals make individual cases reviewable. Customer assignment keeps repeat cases together when a stable identity is available.
 
 ## 7. Where AI Stops and Product Judgment Starts
 
@@ -142,7 +142,7 @@ Report live operational metrics separately from offline evaluation. A scheduled 
 
 **Treatment:** RevenueGuard's decision workflow in the offline simulator, using ML triage, gateway context, and policy decisions.
 
-> **Correction (December 2026):** earlier figures are withdrawn because training shared a random seed with this batch. After retraining on a separate seed, simulated recovery is 151/401 for control (**37.7%**) and 54/122 for treatment (**44.3%**): **+6.6 percentage points**, one-sided p-value **0.095**, which is **not statistically significant**. Triage precision is **74.5%**, recall **73.2%**, F1 **73.8%** and AUC-ROC **0.78**.
+The earlier rule-simulation figures are withdrawn. The [paired offline run](../evals/results/summary.json) produced 76 simulated recoveries per arm across the same 523 events. The difference was zero under a fixed model stub and shared 50% recovery assumption for eligible actions. The per-reason comparator beat the calibrated model on F1 (76.2% versus 74.6%) and Brier loss (0.1826 versus 0.1986). I would validate that simpler option first.
 
 **Evidence boundary:** This is an **OFFLINE SYNTHETIC evaluation** with simulated recovery outcomes. It does not demonstrate production payment recovery or end-to-end live LLM uplift. A real merchant rollout would require production instrumentation, risk review, and a prospective experiment.
 

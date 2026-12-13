@@ -329,3 +329,6 @@ class Review(unittest.IsolatedAsyncioTestCase):
         metrics = await main.metrics(self.db)
         self.assertGreater(metrics["simulated_recovered_paise"], 0)
         self.assertEqual(metrics["revenue_recovered_paise"], 0)
+
+    async def test_20_disclosure(self):
+        self.assertIn("rule-simulation", Path("README.md").read_text(encoding="utf8"))

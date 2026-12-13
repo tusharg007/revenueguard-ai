@@ -1,5 +1,7 @@
 # Demo Video Recording and Upload Guide
 
+> Archived recording instructions. The video shows withdrawn rule-simulation figures. See the [current evaluation](../README.md#evaluation-evidence). The old capture workflow predates operator authentication and the new evaluation format.
+
 ## Final recommendation
 
 Use **OBS Studio to record the screen and your microphone**, then upload the MP4 to **YouTube as Unlisted**.
