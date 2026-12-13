@@ -111,3 +111,19 @@ class Review(unittest.IsolatedAsyncioTestCase):
             trace = (await self.api.get("/api/orders/"+order+"/trace")).json()
             self.assertEqual(trace["verified"], expected)
             self.assertEqual(trace["duplicates"], int(expected))
+
+    async def test_07_approval(self):
+        await self.send()
+        row = await self.case()
+        now = datetime.now(timezone.utc)
+        with patch.object(get_settings(), "OPERATOR_TOKEN", "operator", create=True):
+            for i, decision in enumerate(["reject", "approve"]):
+                row.status = "escalated"
+                self.db.add(RecoveryApproval(case_id=row.case_id, approval_id=str(i), payment_id="p",
+                    amount_paise=row.amount_paise, requested_action="payment_link",
+                    agent_recommendation="", expires_at=now+timedelta(hours=2)))
+                await self.db.commit()
+                for verb, expected in [(decision, 200), ("approve", 409)]:
+                    r = await self.api.post(f"/api/approvals/{i}/{verb}", json={"approved_by":"x"},
+                        headers={"X-Operator-Token":"operator"})
+                    self.assertEqual(r.status_code, expected)

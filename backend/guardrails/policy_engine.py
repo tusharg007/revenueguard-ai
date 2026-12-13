@@ -129,6 +129,11 @@ async def policy_check_node(state: RecoveryState) -> dict:
         )
         return {"strategy": strategy, "needs_approval": False, "audit_trail": audit}
 
+    if (state.get("gateway_health") or {}).get("state") == "open" and (
+        (state.get("strategy") or {}).get("action_type") not in {"stop", "defer"}
+    ):
+        state = dict(state, strategy={"action_type": "defer", "retry_delay_seconds": 600,
+                                      "reasoning": "Circuit open"})
     approval_needed = engine.needs_approval(state)
     audit = append_audit(
         state,
@@ -139,4 +144,4 @@ async def policy_check_node(state: RecoveryState) -> dict:
         "All deterministic policy checks passed.",
         guardrails=["opt_out", "retry_limit", "cooldown", "quiet_hours", "recovery_cost"],
     )
-    return {"needs_approval": approval_needed, "audit_trail": audit}
+    return {"strategy": state["strategy"], "needs_approval": approval_needed, "audit_trail": audit}

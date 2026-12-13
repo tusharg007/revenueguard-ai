@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import update, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.events import ConnectionManager, publish_event, relay_redis_events
@@ -301,25 +301,33 @@ async def opt_out(customer_id: str, db: AsyncSession = Depends(get_db)):
 async def approve(
     approval_id: str, body: ApprovalRequest, db: AsyncSession = Depends(get_db)
 ) -> dict:
-    approval = await _get_approval_or_404(approval_id, db)
-    if _is_expired(approval.expires_at):
-        raise HTTPException(status_code=409, detail="Approval request has expired")
-    approval.status = "APPROVED"
-    approval.approved_by = "operator"
-    approval.approved_at = datetime.now(timezone.utc)
-    approval.decision_channel = "api"
-    await db.commit()
-    queued = await enqueue_recovery_case(app.state.redis, approval.case_id)
-    return {"approval_id": approval_id, "status": approval.status, "queued": queued}
+    return await decide(approval_id, "APPROVED", db)
 
 
 @app.post("/api/approvals/{approval_id}/reject", dependencies=[Depends(require_operator)])
-async def reject(approval_id: str, db: AsyncSession = Depends(get_db)) -> dict:
-    approval = await _get_approval_or_404(approval_id, db)
-    approval.status = "REJECTED"
-    approval.approved_at = datetime.now(timezone.utc)
-    approval.decision_channel = "api"
-    return {"approval_id": approval_id, "status": approval.status}
+async def reject(approval_id: str, db: AsyncSession = Depends(get_db)):
+    return await decide(approval_id, "REJECTED", db)
+
+
+async def decide(approval_id, status, db):
+    now = datetime.now(timezone.utc)
+    result = await db.execute(update(RecoveryApproval).where(
+        RecoveryApproval.approval_id == approval_id, RecoveryApproval.status == "PENDING",
+        RecoveryApproval.expires_at > now,
+    ).values(status=status, approved_at=now, approved_by="operator", decision_channel="api")
+        .returning(RecoveryApproval.case_id))
+    cid = result.scalar_one_or_none()
+    if cid is None:
+        raise HTTPException(409, "No active request")
+    changed = await db.execute(update(RecoveryCase).filter_by(case_id=cid, status="escalated")
+                               .values(status="detected" if status == "APPROVED" else "stopped"))
+    if not changed.rowcount:
+        raise HTTPException(409, "Case no longer pending")
+    db.add(AuditLog(case_id=cid, agent_name="operator", step="approval",
+                    input_summary=approval_id, output_summary=status))
+    await db.commit()
+    queued = status == "APPROVED" and await enqueue_recovery_case(app.state.redis, cid)
+    return {"approval_id": approval_id, "status": status, "queued": queued}
 
 
 @app.post("/api/simulate/batch", dependencies=[Depends(limit)])

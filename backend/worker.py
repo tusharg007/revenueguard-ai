@@ -11,6 +11,9 @@ from uuid import uuid4
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select
 
+from backend.agents.health_node import enrich_with_health
+from backend.agents.execution_node import execute_action, log_audit
+from backend.guardrails.policy_engine import policy_check_node
 from backend.agents.graph import build_recovery_graph
 from backend.api.events import publish_event
 from backend.config import get_settings
@@ -50,7 +53,25 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> None:
             await refresh_history(db, case)
             approval = await _active_approval(case_id, db)
             state = _build_state(case, approval)
-            result = await _get_graph().ainvoke(state)
+            if approval:
+                if case.amount_paise != approval.amount_paise or not approval.proposal:
+                    raise ValueError("Approval missing matching proposal")
+                state.update(strategy=approval.proposal, experiment_arm=case.experiment_arm,
+                             triage={"recovery_probability": case.recovery_probability,
+                                     "shap_reason_codes": case.shap_reason_codes})
+                if state["strategy"]["action_type"] != approval.requested_action:
+                    raise ValueError("Proposal changed")
+                state.update(await enrich_with_health(state))
+                state.update(await policy_check_node(state))
+                if state.get("needs_approval"):
+                    raise ValueError("Expired approval")
+                if state["strategy"]["action_type"] != "stop":
+                    state.update(await execute_action(state))
+                approval.status = "CONSUMED"
+                state.update(await log_audit(state))
+                result = state
+            else:
+                result = await _get_graph().ainvoke(state)
             await _persist_result(case, result, db)
             await db.commit()
         except Exception as exc:
@@ -254,6 +275,7 @@ async def _persist_result(case: RecoveryCase, result: dict, db) -> None:
                     case_id=case.case_id,
                     payment_id=approval_data["payment_id"],
                     amount_paise=int(approval_data["amount_paise"]),
+                    proposal=strategy,
                     requested_action=approval_data["requested_action"],
                     agent_recommendation=approval_data.get("agent_recommendation", ""),
                     status="PENDING",

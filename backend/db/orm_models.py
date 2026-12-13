@@ -188,6 +188,7 @@ class RecoveryApproval(Base):
     )
     payment_id: Mapped[str] = mapped_column(String(255), nullable=False)
     amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    proposal: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     requested_action: Mapped[str] = mapped_column(String(50), nullable=False)
     agent_recommendation: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20), default="PENDING")
