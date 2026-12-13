@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from sklearn.model_selection import train_test_split
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,7 @@ def main() -> None:
     leaked = count_overlap(train_events + test_events, load_eval_batch())
     if leaked:
         raise SystemExit(f"{leaked} evaluation events are also in the training data; aborting.")
+    train_events, calibration = train_test_split(train_events, test_size=0.2, random_state=RANDOM_STATE)
     feature_names = get_feature_names()
     label_encoders = fit_label_encoders(train_events)
 
@@ -89,7 +91,7 @@ def main() -> None:
             max_depth=6,
             learning_rate=0.1,
             class_weight="balanced",
-            verbose=-1,
+            verbose=-1, n_jobs=2,
             random_state=RANDOM_STATE,
         ),
         "XGBoost": XGBClassifier(
@@ -99,7 +101,7 @@ def main() -> None:
             scale_pos_weight=scale_pos_weight,
             eval_metric="logloss",
             random_state=RANDOM_STATE,
-            n_jobs=-1,
+            n_jobs=2,
         ),
         "Calibrated LogisticRegression": CalibratedClassifierCV(
             LogisticRegression(
@@ -134,6 +136,10 @@ def main() -> None:
             f"using {champion_name} as the explainable deployment champion ({exc})."
         )
 
+    calibration_scores = champion.predict_proba(_feature_matrix(calibration, feature_names))[:, 1:]
+    calibrator = LogisticRegression().fit(calibration_scores,
+        [int(event["ground_truth"]["is_recoverable"]) for event in calibration])
+    joblib.dump(calibrator, MODEL_DIR / "calibration.joblib")
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     joblib.dump(champion, MODEL_DIR / "recovery_model.joblib")
     joblib.dump(explainer, MODEL_DIR / "shap_explainer.joblib")

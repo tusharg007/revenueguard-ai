@@ -170,3 +170,12 @@ class Review(unittest.IsolatedAsyncioTestCase):
             result = await agent_diagnose({"case_data":{}})
             self.assertTrue(result["diagnosis"]["fallback"])
             self.assertEqual(model.return_value.ainvoke.await_count, 2)
+
+    async def test_13_features(self):
+        from backend.ml.feature_engineering import fit_label_encoders, extract_features
+        fit_label_encoders([{}])
+        features = extract_features({"timestamp":"2026-01-01T05:00:00Z"})
+        self.assertNotEqual(features["failure_source"], 4)
+        self.assertNotEqual(features["payment_method"], 3)
+        self.assertEqual(features["hour_of_day"], 10)
+        self.assertNotIn("gateway_health_score", features)

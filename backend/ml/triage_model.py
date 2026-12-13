@@ -51,6 +51,7 @@ class TriageScorer:
                 f"Missing: {', '.join(missing)}"
             )
 
+        self.calibrator = joblib.load(model_dir / "calibration.joblib")
         self.model = joblib.load(required_files["model"])
         self.shap_explainer = joblib.load(required_files["explainer"])
         with required_files["features"].open(encoding="utf-8") as file:
@@ -63,7 +64,7 @@ class TriageScorer:
     ) -> TriageResult:
         features = extract_features(event, gateway_health)
         row = np.asarray([[features[name] for name in self.feature_names]], dtype=float)
-        recovery_probability = float(self.model.predict_proba(row)[0, 1])
+        recovery_probability = float(self.calibrator.predict_proba(self.model.predict_proba(row)[:, 1:])[0, 1])
         amount_paise = max(0, int(event.get("amount_paise") or 0))
         expected_recovery_paise = int(round(recovery_probability * amount_paise))
 

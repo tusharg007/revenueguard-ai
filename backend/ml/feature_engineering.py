@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+from zoneinfo import ZoneInfo
+from backend.gateway_health.aggregator import bank_name
 from datetime import datetime
 from typing import Any
 
@@ -24,9 +26,6 @@ FEATURE_NAMES = [
     "customer_failed_transactions",
     "customer_failure_rate",
     "customer_opted_out",
-    "gateway_health_score",
-    "gateway_is_degraded",
-    "prior_retry_count",
 ]
 
 FAILURE_CATEGORY_ENCODING = {
@@ -97,38 +96,22 @@ def extract_features(
         category = _infer_failure_category(source, reason)
 
     timestamp = _parse_timestamp(event.get("timestamp"))
+    timestamp = timestamp.astimezone(ZoneInfo("Asia/Kolkata")) if timestamp.tzinfo else timestamp
     hour = timestamp.hour
     total_transactions = max(0, int(customer.get("total_transactions") or 0))
     failed_transactions = max(0, int(customer.get("failed_transactions") or 0))
     failure_rate = failed_transactions / total_transactions if total_transactions else 0.0
-
-    health = gateway_health or {}
-    health_score = float(
-        health.get(
-            "gateway_health_score",
-            health.get("health_score", health.get("success_rate", 0.95)),
-        )
-    )
-    health_score = min(1.0, max(0.0, health_score))
-    health_state = _enum_value(health.get("state") or "closed")
-    degraded = health.get("gateway_is_degraded", health.get("is_degraded"))
-    if degraded is None:
-        degraded = health_state in {"open", "half_open", "degraded", "down"} or health_score < 0.90
-
-    prior_retry_count = event.get("prior_retry_count")
-    if prior_retry_count is None:
-        prior_retry_count = metadata.get("prior_retry_count", metadata.get("retry_count", 0))
 
     features: dict[str, float | int] = {
         "amount_paise": amount_paise,
         "amount_log": math.log10(max(amount_paise, 1)),
         "amount_bucket": _amount_bucket(amount_paise),
         "failure_category": FAILURE_CATEGORY_ENCODING.get(category, 3),
-        "failure_source": FAILURE_SOURCE_ENCODING.get(source, 4),
+        "failure_source": FAILURE_SOURCE_ENCODING.get(source, 5),
         "payment_method": PAYMENT_METHOD_ENCODING.get(
-            str(metadata.get("payment_method") or "").lower(), 3
+            str(metadata.get("payment_method") or "").lower(), 4
         ),
-        "bank_encoded": _encode_label("bank", metadata.get("bank_name")),
+        "bank_encoded": _encode_label("bank", bank_name(metadata.get("bank_name"))),
         "error_reason_encoded": _encode_label("error_reason", reason),
         "hour_of_day": hour,
         "day_of_week": timestamp.weekday(),
@@ -140,9 +123,6 @@ def extract_features(
         "customer_failed_transactions": failed_transactions,
         "customer_failure_rate": min(1.0, failure_rate),
         "customer_opted_out": int(bool(customer.get("opted_out", False))),
-        "gateway_health_score": health_score,
-        "gateway_is_degraded": int(bool(degraded)),
-        "prior_retry_count": max(0, int(prior_retry_count or 0)),
     }
     return {name: features[name] for name in FEATURE_NAMES}
 
