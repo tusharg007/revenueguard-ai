@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -92,7 +93,9 @@ def normalize_razorpay_event(raw_event: dict) -> NormalizedFailureEvent:
     if not payment_entity.get("id") or not payment_entity.get("amount"):
         raise ValueError("Incomplete payment")
     customer = CustomerProfile(
-        customer_id=(notes.get("customer_id") or f"CUST-{uuid4().hex[:6].upper()}"),
+        customer_id=payment_entity.get("customer_id") or notes.get("customer_id") or
+        hashlib.sha256((contact or email or payment_entity.get("order_id") or
+                        payment_entity["id"]).strip().lower().encode()).hexdigest(),
         name=(notes.get("customer_name") or "Unknown Customer"),
         email=email,
         phone=contact,

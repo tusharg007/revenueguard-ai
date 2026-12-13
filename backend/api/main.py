@@ -21,7 +21,7 @@ from backend.config import get_settings
 from backend.db import database
 from backend.db.database import Base, get_db
 from backend.db.orm_models import (
-    AuditLog,
+    AuditLog, OptOut,
     Experiment,
     GatewayHealthRecord,
     RecoveryActionRecord,
@@ -289,6 +289,12 @@ async def experiment_results(experiment_id: str, db: AsyncSession = Depends(get_
         variant_recovered,
         variant_total,
     )
+
+
+@app.put("/api/opt-outs/{customer_id}", dependencies=[Depends(require_operator)])
+async def opt_out(customer_id: str, db: AsyncSession = Depends(get_db)):
+    await db.merge(OptOut(customer_id=customer_id))
+    return {"opted_out": True}
 
 
 @app.post("/api/approvals/{approval_id}/approve", dependencies=[Depends(require_operator)])

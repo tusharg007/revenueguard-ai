@@ -82,3 +82,18 @@ class Review(unittest.IsolatedAsyncioTestCase):
         with patch("backend.integrations.razorpay_client.create_payment_link") as create:
             await _execute(ActionType.PAYMENT_LINK, {"simulated": True}, {}, None)
             create.assert_not_called()
+
+    async def test_04_history(self):
+        await self.send()
+        row = await self.case()
+        row.retry_count = 3
+        await self.db.commit()
+        await self.send(id="pay_b")
+        second = await self.db.scalar(select(RecoveryCase).filter_by(external_payment_id="pay_b"))
+        self.assertEqual(second.retry_count, 3)
+        with patch.object(get_settings(), "OPERATOR_TOKEN", "operator"):
+            r = await self.api.put("/api/opt-outs/c1", headers={"X-Operator-Token":"operator"})
+            self.assertEqual(r.status_code, 200)
+        await self.send(id="pay_c")
+        third = await self.db.scalar(select(RecoveryCase).filter_by(external_payment_id="pay_c"))
+        self.assertTrue(third.customer_data["opted_out"])

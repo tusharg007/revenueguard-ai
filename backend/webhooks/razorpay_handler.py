@@ -1,3 +1,4 @@
+from backend.history import refresh_history
 import json
 import logging
 from uuid import uuid4
@@ -125,6 +126,7 @@ async def handle_razorpay_webhook(
             customer_data=customer_data,
             merchant_id=normalized.merchant_id,
         )
+        await refresh_history(db, case)
         db.add(case)
         await db.commit()
 

@@ -203,3 +203,8 @@ class ChannelBanditState(Base):
     segment: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     bandit_state: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_now, onupdate=_now)
+
+
+class OptOut(Base):
+    __tablename__ = "opt_outs"
+    customer_id: Mapped[str] = mapped_column(String(100), primary_key=True)

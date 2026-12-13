@@ -23,6 +23,7 @@ from backend.db.orm_models import (
     RecoveryApproval,
     RecoveryCase,
 )
+from backend.history import refresh_history
 from backend.models.enums import EventStatus
 from backend.redis_client import create_redis_client
 
@@ -46,6 +47,7 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> None:
 
         try:
             case.status = EventStatus.TRIAGING.value
+            await refresh_history(db, case)
             approval = await _active_approval(case_id, db)
             state = _build_state(case, approval)
             result = await _get_graph().ainvoke(state)
@@ -165,7 +167,7 @@ async def _persist_result(case: RecoveryCase, result: dict, db) -> None:
     case.status = _case_status(result, strategy)
     case.updated_at = datetime.now(timezone.utc)
 
-    if strategy.get("action_type") == "smart_retry":
+    if any(a["action_type"] in {"smart_retry", "nudge_email", "nudge_sms", "nudge_whatsapp", "payment_link"} for a in result.get("actions", [])):
         case.retry_count += 1
         case.last_retry_at = datetime.now(timezone.utc)
 
