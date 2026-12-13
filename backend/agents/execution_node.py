@@ -76,7 +76,7 @@ async def _execute(
         )
         return {"payment_link": link}, "created"
     if action_type == ActionType.SMART_RETRY:
-        return {"scheduled_for": (now + timedelta(seconds=delay)).isoformat()}, "scheduled"
+        return {"simulated": True, "scheduled_for": (now + timedelta(seconds=delay)).isoformat()}, "scheduled"
     if action_type == ActionType.DEFER:
         return {"deferred_until": (now + timedelta(seconds=delay)).isoformat()}, "deferred"
     if action_type in {
@@ -85,7 +85,7 @@ async def _execute(
         ActionType.NUDGE_WHATSAPP,
     }:
         return {
-            "notification_logged": True,
+            "simulated": True, "notification_logged": True,
             "channel": channel.value if channel else None,
             "message_content": strategy.get("message_content"),
         }, "queued"

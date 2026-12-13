@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from backend.agents.health_node import enrich_with_health
 from backend.agents.execution_node import execute_action, log_audit
@@ -97,6 +97,23 @@ async def process_case(case_id: str, redis_client: Any | None = None) -> None:
     print(f"Processed {case_id}: {result.get('final_decision')}")
 
 
+async def sweep(redis_client):
+    now = datetime.now(timezone.utc)
+    async with database.async_session_maker() as db:
+        due = (await db.scalars(select(RecoveryCase).where(RecoveryCase.due_at <= now)
+                                 .limit(100).with_for_update(skip_locked=True))).all()
+        for row in due:
+            row.due_at = None
+            if row.status == "deferred":
+                row.status = "detected"
+            elif row.status == "executing":
+                row.status = "timed_out"
+        await db.commit()
+        for row in due:
+            if row.status == "detected":
+                await redis_client.lpush("recovery_queue", row.case_id)
+
+
 async def worker_loop() -> None:
     """Block on Redis BRPOP and process recovery jobs one at a time."""
     database.init_engine()
@@ -110,6 +127,7 @@ async def worker_loop() -> None:
         await client.ping()
         print("RevenueGuard worker listening on recovery_queue")
         while True:
+            await sweep(client)
             try:
                 item = await client.brpop("recovery_queue", timeout=5)
             except RedisTimeoutError:
@@ -187,8 +205,20 @@ async def _persist_result(case: RecoveryCase, result: dict, db) -> None:
     case.gateway_health_state = health.get("state")
     case.status = _case_status(result, strategy)
     case.updated_at = datetime.now(timezone.utc)
+    if result.get("actions") and case.status == "executing":
+        last = result["actions"][-1]
+        output = last["output_result"]
+        if last["action_type"] == "defer":
+            case.status = "deferred"
+            case.due_at = max(_parse_datetime(output["deferred_until"]), case.updated_at + timedelta(seconds=1))
+        elif last["action_type"] == "smart_retry":
+            case.due_at = _parse_datetime(output["scheduled_for"])
+        elif last["status"] == "blocked":
+            case.status = "stopped"
+        else:
+            case.due_at = case.updated_at + timedelta(hours=24)
 
-    if any(a["action_type"] in {"smart_retry", "nudge_email", "nudge_sms", "nudge_whatsapp", "payment_link"} for a in result.get("actions", [])):
+    if any(a["status"] != "blocked" and a["action_type"] in {"smart_retry", "nudge_email", "nudge_sms", "nudge_whatsapp", "payment_link"} for a in result.get("actions", [])):
         case.retry_count += 1
         case.last_retry_at = datetime.now(timezone.utc)
 

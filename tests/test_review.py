@@ -127,3 +127,10 @@ class Review(unittest.IsolatedAsyncioTestCase):
                     r = await self.api.post(f"/api/approvals/{i}/{verb}", json={"approved_by":"x"},
                         headers={"X-Operator-Token":"operator"})
                     self.assertEqual(r.status_code, expected)
+
+    async def test_06_recovery(self):
+        await self.send()
+        await self.send("payment.captured", id="pay_b")
+        await self.send("order.paid", id="pay_b")
+        self.assertEqual((await self.case()).status.lower(), "recovered")
+        self.assertEqual((await self.api.get("/api/metrics")).json()["revenue_recovered_paise"], 7500000)

@@ -2,6 +2,8 @@ from backend.history import refresh_history
 import json
 import logging
 import hashlib
+from datetime import datetime, timezone
+from backend.db.orm_models import RecoveryCredit
 from sqlalchemy.exc import IntegrityError
 
 from fastapi import APIRouter, Depends, Request
@@ -83,11 +85,15 @@ async def handle_razorpay_webhook(
     except (KeyError, TypeError):
         payment_entity = {}
 
+    payload = event.get("payload") or {}
+    order = ((payload.get("order") or {}).get("entity") or {}) if isinstance(payload, dict) else {}
+    link = ((payload.get("payment_link") or {}).get("entity") or {}) if isinstance(payload, dict) else {}
+    order_id = payment_entity.get("order_id") or order.get("id")
     webhook_record = WebhookEvent(
         razorpay_event_id=razorpay_event_id,
         event_type=event_type,
         payment_id=payment_entity.get("id"),
-        order_id=payment_entity.get("order_id"),
+        order_id=order_id,
         raw_payload=event,
         signature_valid=True,
     )
@@ -101,6 +107,31 @@ async def handle_razorpay_webhook(
             raise
         previous.duplicate_count = WebhookEvent.duplicate_count + 1
         return {"ok": True, "status": "duplicate"}
+
+    if event_type in {"payment.captured", "order.paid", "payment_link.paid"}:
+        notes = link.get("notes") or payment_entity.get("notes") or order.get("notes")
+        cid = notes.get("case_id") if isinstance(notes, dict) else None
+        entity = link or order or payment_entity
+        amount = entity.get("amount_paid") or entity.get("amount")
+        if order_id or cid:
+            match = RecoveryCase.case_id == cid if cid else RecoveryCase.external_order_id == order_id
+            case = await db.scalar(select(RecoveryCase).where(
+                match, RecoveryCase.simulated.is_(False), RecoveryCase.amount_paise == amount,
+                RecoveryCase.currency == entity.get("currency", "INR")
+            ).order_by(RecoveryCase.created_at.desc()).limit(1).with_for_update())
+            if case and case.status != "recovered":
+                ref = case.external_order_id or payment_entity.get("id") or case.case_id
+                try:
+                    async with db.begin_nested():
+                        db.add(RecoveryCredit(reference=ref, case_id=case.case_id))
+                        await db.flush()
+                        case.status = "recovered"
+                        case.recovered_amount_paise = amount
+                        case.recovered_at = datetime.now(timezone.utc)
+                        case.due_at = None
+                        webhook_record.case_id = case.case_id
+                except IntegrityError:
+                    pass
 
     # 6. If payment.failed, create recovery case and enqueue
     if event_type == "payment.failed":

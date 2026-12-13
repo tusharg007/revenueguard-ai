@@ -112,6 +112,20 @@ class PolicyEngine:
 async def policy_check_node(state: RecoveryState) -> dict:
     engine = PolicyEngine()
     allowed, reason = engine.check_all(state)
+    if not allowed and reason in {"Recovery cooldown is still active", "Customer contact blocked during quiet hours"}:
+        now = datetime.now(timezone.utc)
+        last = engine._parse_datetime(state["case_data"].get("last_retry_at"))
+        target = max(now, last + timedelta(hours=engine.settings.COOLDOWN_HOURS)) if last else now
+        local = target.astimezone(ZoneInfo("Asia/Kolkata"))
+        start, end = engine.settings.QUIET_HOURS_START, engine.settings.QUIET_HOURS_END
+        if (state.get("strategy") or {}).get("action_type") in engine._customer_contact_actions():
+            if (local.hour - start) % 24 < (end - start) % 24:
+                target = local.replace(hour=end, minute=0, second=0, microsecond=0)
+                if target <= local:
+                    target += timedelta(days=1)
+        state = dict(state, strategy=dict(action_type="defer", reasoning=reason,
+                     retry_delay_seconds=max(1, int((target - now).total_seconds()) + 1)))
+        allowed = True
     if not allowed:
         strategy = StrategyDecision(
             action_type=ActionType.STOP,

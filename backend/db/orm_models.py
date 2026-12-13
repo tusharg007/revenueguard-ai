@@ -73,6 +73,7 @@ class RecoveryCase(Base):
     gateway_health_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     last_retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    due_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
     recovered_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     recovered_amount_paise: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=_now)
@@ -211,3 +212,9 @@ class ChannelBanditState(Base):
 class OptOut(Base):
     __tablename__ = "opt_outs"
     customer_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+
+
+class RecoveryCredit(Base):
+    __tablename__ = "recovery_credits"
+    reference: Mapped[str] = mapped_column(String(255), primary_key=True)
+    case_id: Mapped[str] = mapped_column(String(50), unique=True)
