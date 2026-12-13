@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
@@ -207,11 +207,19 @@ async def handle_razorpay_webhook(
 
 @router.get("/api/orders/{order_id}/trace")
 async def trace(order_id: str, db: AsyncSession = Depends(get_db)):
-    event = await db.scalar(select(WebhookEvent).filter_by(order_id=order_id)
-                            .order_by(WebhookEvent.received_at.desc()).limit(1))
-    case = await db.scalar(select(RecoveryCase).filter_by(case_id=event.case_id)) if event else None
-    return dict(received=bool(event), verified=bool(event and event.signature_valid),
-                duplicates=event.duplicate_count if event else 0,
+    # A later order.paid may have no case link if payment.captured already
+    # credited the recovery. Keep the trace scoped to the whole order.
+    events = WebhookEvent.order_id == order_id
+    received, verified, duplicates = (await db.execute(select(
+        func.count(), func.count().filter(WebhookEvent.signature_valid.is_(True)),
+        func.sum(WebhookEvent.duplicate_count),
+    ).select_from(WebhookEvent).where(events))).one()
+    case = await db.scalar(select(RecoveryCase).join(
+        WebhookEvent, WebhookEvent.case_id == RecoveryCase.case_id
+    ).where(events, WebhookEvent.signature_valid.is_(True))
+     .order_by(WebhookEvent.received_at.desc(), WebhookEvent.id.desc()).limit(1))
+    return dict(received=bool(received), verified=bool(verified),
+                duplicates=duplicates or 0,
                 caseId=case.case_id if case else None,
                 recoveryStarted=bool(case and case.status != "detected"))
 

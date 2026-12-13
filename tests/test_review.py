@@ -144,6 +144,18 @@ class Review(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.case()).status.lower(), "recovered")
         self.assertEqual((await self.api.get("/api/metrics")).json()["revenue_recovered_paise"], 7500000)
 
+    async def test_order_trace_survives_followup_events(self):
+        await self.send(notes=[])
+        await self.send(notes=[])
+        original = await self.case()
+        await self.send("payment.captured", id="pay_b")
+        await self.send("order.paid", id="pay_b")
+        trace = (await self.api.get("/api/orders/order_a/trace")).json()
+        self.assertEqual(trace["caseId"], original.case_id)
+        self.assertEqual(trace["duplicates"], 1)
+        self.assertTrue(trace["verified"])
+        self.assertIsNone((await self.api.get("/api/orders/other/trace")).json()["caseId"])
+
     async def test_08_terminal(self):
         await self.send()
         row = await self.case()

@@ -132,6 +132,8 @@ async def run(upgrade):
             await send("payment.captured")
             await send("order.paid")
             await wait_for_status("recovered")
+            trace = (await api.get("/api/orders/order_a/trace")).json()
+            assert trace["verified"] and trace["caseId"] == cid and trace["duplicates"] == 1
             assert (await api.get("/api/metrics")).json()["revenue_recovered_paise"] == 7500000
             outage = await api.post("/api/simulate/outage", headers=headers, json={})
             assert outage.json()["gateway_health"]["state"] == "open"
