@@ -199,3 +199,12 @@ class Review(unittest.IsolatedAsyncioTestCase):
 
     async def test_17_empty(self):
         self.assertEqual((await main.metrics(self.db))["outcome_count"], 0)
+
+    async def test_18_join(self):
+        manager = main.ConnectionManager()
+        async def join(event):
+            manager.connections.add(AsyncMock())
+        first = AsyncMock()
+        first.send_json.side_effect = join
+        manager.connections.add(first)
+        await manager.broadcast({})

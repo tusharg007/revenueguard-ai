@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 from typing import Any
 
 from fastapi import WebSocket
@@ -24,7 +25,7 @@ class ConnectionManager:
 
     async def broadcast(self, event: dict[str, Any]) -> None:
         disconnected: list[WebSocket] = []
-        for websocket in self.connections:
+        for websocket in list(self.connections):
             try:
                 await websocket.send_json(event)
             except Exception:
@@ -46,6 +47,15 @@ async def publish_event(redis_client: Any | None, event: dict[str, Any]) -> bool
 
 async def relay_redis_events(redis_client: Any, manager: ConnectionManager) -> None:
     """Relay Redis pub/sub messages to the local WebSocket connections."""
+    while True:
+        try:
+            await _listen(redis_client, manager)
+        except Exception:
+            pass
+        await asyncio.sleep(3)
+
+
+async def _listen(redis_client, manager):
     pubsub = redis_client.pubsub()
     try:
         await pubsub.subscribe(EVENT_CHANNEL)
