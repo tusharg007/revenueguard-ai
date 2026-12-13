@@ -32,6 +32,7 @@ export interface CasesResponse {
 }
 
 export interface GatewayHealth {
+  simulated?: boolean;
   bank: string;
   rail: string;
   state: "closed" | "open" | "half_open";

@@ -11,7 +11,7 @@ from uuid import uuid4
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select, update
 
-from backend.agents.health_node import enrich_with_health
+from backend.agents.health_node import close_health_client, enrich_with_health
 from backend.agents.execution_node import execute_action, log_audit, _execute, ActionType
 from backend.guardrails.policy_engine import policy_check_node
 from backend.agents.graph import build_recovery_graph
@@ -184,6 +184,7 @@ async def worker_loop() -> None:
                 await deliver(client, cid)
     finally:
         await client.aclose()
+        await close_health_client()
 
 
 async def deliver(client, cid):

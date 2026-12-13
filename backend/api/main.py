@@ -264,17 +264,16 @@ async def gateway_health() -> dict:
     redis_client = app.state.redis
     if redis_client is None:
         return {"items": [], "available": False}
-    aggregator = GatewayHealthAggregator(redis_client)
-    circuit_breaker = GatewayCircuitBreaker(redis_client)
-    monitor = DowntimeMonitor(aggregator, circuit_breaker)
+    snapshots = []
     try:
-        stats = await aggregator.get_all_banks_health()
+        for simulated in (False, True):
+            aggregator = GatewayHealthAggregator(redis_client, simulated=simulated)
+            monitor = DowntimeMonitor(aggregator, GatewayCircuitBreaker(redis_client, simulated=simulated))
+            for item in await aggregator.get_all_banks_health():
+                snapshot = await monitor.get_unified_health(item["bank"], item["rail"], external=not simulated)
+                snapshots.append(dict(snapshot.model_dump(mode="json"), simulated=simulated))
     except Exception:
         return {"items": [], "available": False}
-    snapshots = [
-        (await monitor.get_unified_health(item["bank"], item["rail"])).model_dump(mode="json")
-        for item in stats
-    ]
     return {"items": snapshots, "available": True}
 
 
@@ -416,12 +415,12 @@ async def simulate_outage(body: OutageSimulationRequest) -> dict:
         raise HTTPException(status_code=503, detail="Redis is required to simulate an outage")
     bank = bank_name(body.bank)
     rail = body.rail.strip().lower()
-    aggregator = GatewayHealthAggregator(redis_client)
+    aggregator = GatewayHealthAggregator(redis_client, simulated=True)
     for _ in range(60):
         await aggregator.record_outcome(bank, rail, "technical_decline")
-    monitor = DowntimeMonitor(aggregator, GatewayCircuitBreaker(redis_client))
-    snapshot = await monitor.get_unified_health(bank, rail)
-    event = {"type": "gateway_outage", "gateway_health": snapshot.model_dump(mode="json")}
+    monitor = DowntimeMonitor(aggregator, GatewayCircuitBreaker(redis_client, simulated=True))
+    snapshot = await monitor.get_unified_health(bank, rail, external=False)
+    event = {"type": "gateway_outage", "gateway_health": dict(snapshot.model_dump(mode="json"), simulated=True)}
     await _emit(event)
     return event
 

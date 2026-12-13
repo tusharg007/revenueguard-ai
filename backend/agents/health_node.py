@@ -16,21 +16,26 @@ from backend.redis_client import create_redis_client
 
 
 _redis_client: Any | None = None
-_monitor: DowntimeMonitor | None = None
 
 
-def _get_monitor() -> DowntimeMonitor:
-    global _monitor, _redis_client
-    if _monitor is None:
+def _get_monitor(simulated=False) -> DowntimeMonitor:
+    global _redis_client
+    if _redis_client is None:
         _redis_client = create_redis_client(
             get_settings().REDIS_URL,
             decode_responses=True,
             socket_connect_timeout=2.0,
             socket_timeout=5.0,
         )
-        aggregator = GatewayHealthAggregator(_redis_client)
-        _monitor = DowntimeMonitor(aggregator, GatewayCircuitBreaker(_redis_client))
-    return _monitor
+    return DowntimeMonitor(GatewayHealthAggregator(_redis_client, simulated=simulated),
+                           GatewayCircuitBreaker(_redis_client, simulated=simulated))
+
+
+async def close_health_client():
+    global _redis_client
+    if _redis_client is not None:
+        await _redis_client.aclose()
+        _redis_client = None
 
 
 async def enrich_with_health(state: RecoveryState) -> dict:
@@ -41,7 +46,8 @@ async def enrich_with_health(state: RecoveryState) -> dict:
     fallback_reason = ""
 
     try:
-        snapshot = await _get_monitor().get_unified_health(bank, rail, external=not case.get("simulated"))
+        simulated = bool(case.get("simulated"))
+        snapshot = await _get_monitor(simulated).get_unified_health(bank, rail, external=not simulated)
     except Exception as exc:
         fallback_reason = (
             f"Gateway health unavailable ({type(exc).__name__}); deferring recovery."

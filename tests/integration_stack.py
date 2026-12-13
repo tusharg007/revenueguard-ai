@@ -133,6 +133,14 @@ async def run(upgrade):
             assert (await api.get("/api/metrics")).json()["revenue_recovered_paise"] == 7500000
             outage = await api.post("/api/simulate/outage", headers=headers, json={})
             assert outage.json()["gateway_health"]["state"] == "open"
+            from backend.agents.health_node import enrich_with_health
+            for simulated, expected in ((False, "closed"), (True, "open")):
+                result = await enrich_with_health({"case_data": {
+                    "bank_name": "SBI", "payment_method": "upi", "simulated": simulated}})
+                assert result["gateway_health"]["state"] == expected, (simulated, result)
+            items = (await api.get("/api/gateway-health")).json()["items"]
+            assert {(s["simulated"], s["state"]) for s in items} == {
+                (True, "open"), (False, "closed")}
             for key in ("processing", "recovery_queue", "dead"):
                 assert await queue.llen(key) == 0
         finally:

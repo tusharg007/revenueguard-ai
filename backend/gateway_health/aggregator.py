@@ -19,15 +19,16 @@ class GatewayHealthAggregator:
 
     windows = (5, 15, 60)
 
-    def __init__(self, redis_client: Any):
+    def __init__(self, redis_client: Any, *, simulated=False):
         self.redis_client = redis_client
+        self.prefix = "sim:gw" if simulated else "gw"
 
     async def record_outcome(self, bank: str, rail: str, outcome: str) -> None:
         if outcome not in OUTCOMES:
             raise ValueError(f"Unsupported gateway outcome: {outcome}")
 
         bank, rail = bank_name(bank), rail.lower()
-        await self.redis_client.sadd("gw:seen", f"{bank}:{rail}")
+        await self.redis_client.sadd(f"{self.prefix}:seen", f"{bank}:{rail}")
         now = time.time()
         member = f"{now:.6f}:{uuid.uuid4()}"
         for window in self.windows:
@@ -59,7 +60,7 @@ class GatewayHealthAggregator:
 
     async def get_all_banks_health(self) -> list[dict]:
         stats = []
-        for pair in await self.redis_client.smembers("gw:seen"):
+        for pair in await self.redis_client.smembers(f"{self.prefix}:seen"):
             if isinstance(pair, bytes):
                 pair = pair.decode()
             bank, rail = pair.rsplit(":", 1)
@@ -73,9 +74,8 @@ class GatewayHealthAggregator:
         for outcome in OUTCOMES:
             await self.redis_client.zremrangebyscore(self._key(bank, rail, window_minutes, outcome), 0, cutoff)
 
-    @staticmethod
-    def _key(bank: str, rail: str, window_minutes: int, outcome: str) -> str:
-        return f"gw:{bank}:{rail}:{window_minutes}m:{outcome}"
+    def _key(self, bank: str, rail: str, window_minutes: int, outcome: str) -> str:
+        return f"{self.prefix}:{bank}:{rail}:{window_minutes}m:{outcome}"
 
     @staticmethod
     def _rate(count: int, total: int) -> float:

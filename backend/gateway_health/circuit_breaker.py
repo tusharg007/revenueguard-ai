@@ -17,8 +17,10 @@ class GatewayCircuitBreaker:
         cooldown_seconds: int = 600,
         probe_count: int = 3,
         probe_required_successes: int = 2,
+        *, simulated: bool = False,
     ):
         self.redis_client = redis_client
+        self.simulated = simulated
         self.failure_threshold = failure_threshold
         self.min_samples = min_samples
         self.cooldown_seconds = cooldown_seconds
@@ -121,11 +123,12 @@ class GatewayCircuitBreaker:
 
     async def _save_state(self, bank: str, rail: str, state: dict) -> None:
         state["updated_at"] = time.time()
-        await self.redis_client.set(self._key(bank, rail), json.dumps(state))
+        # Simulations have no incoming provider probes after the demo ends.
+        options = {"ex": 900} if self.simulated else {}
+        await self.redis_client.set(self._key(bank, rail), json.dumps(state), **options)
 
-    @staticmethod
-    def _key(bank: str, rail: str) -> str:
-        return f"cb:{bank}:{rail}"
+    def _key(self, bank: str, rail: str) -> str:
+        return ("sim:" if self.simulated else "") + f"cb:{bank}:{rail}"
 
     @staticmethod
     def _new_state(state: GatewayHealthState, now: float, cooldown_seconds: int) -> dict:
