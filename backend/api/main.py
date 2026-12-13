@@ -305,6 +305,7 @@ async def experiment_results(experiment_id: str, db: AsyncSession = Depends(get_
         control_total,
         variant_recovered,
         variant_total,
+        get_settings().EXPERIMENT_VARIANT_PCT,
     )
 
 
@@ -351,7 +352,7 @@ async def decide(approval_id, status, db):
 async def simulate_batch(
     body: BatchSimulationRequest, db: AsyncSession = Depends(get_db)
 ) -> dict:
-    events = SyntheticDataGenerator(num_events=body.count).generate_batch()
+    events = SyntheticDataGenerator(seed=uuid4().int, num_events=body.count).generate_batch()
     case_ids = []
     for event in events:
         case_id = f"REC-SIM-{uuid4().hex[:12].upper()}"

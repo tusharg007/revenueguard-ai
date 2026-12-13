@@ -188,3 +188,11 @@ class Review(unittest.IsolatedAsyncioTestCase):
         for row in result:
             for arm in ("control", "treatment"):
                 self.assertIn("policy_check", row[arm]["steps"])
+
+    async def test_15_rng(self):
+        from data.generator import SyntheticDataGenerator
+        state = random.getstate()
+        SyntheticDataGenerator(num_events=2).generate_batch()
+        self.assertTrue(random.getstate() == state)
+        from backend.experiments.analyzer import ExperimentAnalyzer
+        self.assertEqual(ExperimentAnalyzer().analyze("a",1,10,2,10,50)["srm"]["p_value"], 1)

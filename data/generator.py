@@ -152,65 +152,65 @@ class SyntheticDataGenerator:
         self.seed = seed
         self.num_events = num_events
         self.fake = Faker("en_IN")
-        random.seed(seed)
-        Faker.seed(seed)
+        self.rng = random.Random(seed)
+        self.fake.seed_instance(seed)
 
     def _weighted_choice(self, weighted_items: list[tuple[str, float]]) -> str:
         values, weights = zip(*weighted_items)
-        return random.choices(values, weights=weights, k=1)[0]
+        return self.rng.choices(values, weights=weights, k=1)[0]
 
     def _id_suffix(self, length: int) -> str:
         alphabet = string.ascii_letters + string.digits
-        return "".join(random.choices(alphabet, k=length))
+        return "".join(self.rng.choices(alphabet, k=length))
 
     def _generate_amount_paise(self) -> int:
-        if random.random() < 0.30:
-            amount = int(random.lognormvariate(math.log(1_500_000), 1.0))
+        if self.rng.random() < 0.30:
+            amount = int(self.rng.lognormvariate(math.log(1_500_000), 1.0))
             return max(500_000, min(50_000_000, amount))
 
-        amount = int(random.lognormvariate(math.log(80_000), 0.9))
+        amount = int(self.rng.lognormvariate(math.log(80_000), 0.9))
         return max(10_000, min(1_000_000, amount))
 
     def _generate_timestamp(self) -> str:
         base = datetime.now(timezone.utc) - timedelta(
-            days=random.uniform(0, 7),
-            minutes=random.randint(0, 59),
-            seconds=random.randint(0, 59),
+            days=self.rng.uniform(0, 7),
+            minutes=self.rng.randint(0, 59),
+            seconds=self.rng.randint(0, 59),
         )
-        bucket = random.random()
+        bucket = self.rng.random()
         if bucket < 0.30:
-            hour = random.randint(10, 13)
+            hour = self.rng.randint(10, 13)
         elif bucket < 0.65:
-            hour = random.randint(19, 22)
+            hour = self.rng.randint(19, 22)
         else:
-            hour = random.choice([0, 1, 6, 7, 8, 9, 14, 15, 16, 17, 18, 23])
-        timestamp = base.replace(hour=hour, minute=random.randint(0, 59), second=random.randint(0, 59))
+            hour = self.rng.choice([0, 1, 6, 7, 8, 9, 14, 15, 16, 17, 18, 23])
+        timestamp = base.replace(hour=hour, minute=self.rng.randint(0, 59), second=self.rng.randint(0, 59))
         return timestamp.isoformat()
 
     def _generate_customer(self, payment_method: str) -> dict:
         first_name = self.fake.first_name()
         last_name = self.fake.last_name()
         local_part = f"{first_name}.{last_name}".lower().replace(" ", "")
-        phone_start = random.choice(["6", "7", "8", "9"])
+        phone_start = self.rng.choice(["6", "7", "8", "9"])
 
         upi_id = None
         if payment_method == "upi":
-            upi_id = f"{local_part}@{random.choice(self.UPI_HANDLES)}"
+            upi_id = f"{local_part}@{self.rng.choice(self.UPI_HANDLES)}"
 
-        total_transactions = random.randint(1, 240)
-        failed_transactions = random.randint(0, min(24, total_transactions))
+        total_transactions = self.rng.randint(1, 240)
+        failed_transactions = self.rng.randint(0, min(24, total_transactions))
 
         return {
             "customer_id": f"cust_{self._id_suffix(10)}",
             "name": f"{first_name} {last_name}",
-            "email": f"{local_part}@{random.choice(self.EMAIL_DOMAINS)}",
-            "phone": f"FAKE-{phone_start}{random.randint(100000000, 999999999)}",
+            "email": f"{local_part}@{self.rng.choice(self.EMAIL_DOMAINS)}",
+            "phone": f"FAKE-{phone_start}{self.rng.randint(100000000, 999999999)}",
             "upi_id": upi_id,
             "preferred_language": self._weighted_choice(self.LANGUAGES),
-            "lifetime_value_paise": random.randint(20_000, 20_000_000),
+            "lifetime_value_paise": self.rng.randint(20_000, 20_000_000),
             "total_transactions": total_transactions,
             "failed_transactions": failed_transactions,
-            "opted_out": random.random() < 0.02,
+            "opted_out": self.rng.random() < 0.02,
         }
 
     def _ground_truth(
@@ -240,7 +240,7 @@ class SyntheticDataGenerator:
         else:
             probability = 0.55 if is_systemic_bucket else 0.35
 
-        is_recoverable = random.random() < probability
+        is_recoverable = self.rng.random() < probability
         method_by_reason = {
             "payment_failed": "smart_retry",
             "gateway_error": "smart_retry",
@@ -264,23 +264,23 @@ class SyntheticDataGenerator:
 
     def _scenario_for_bucket(self, bucket: str) -> tuple[str, tuple[str, str, str, str, str], bool]:
         if bucket == "systemic":
-            return EventType.PAYMENT_FAILED.value, random.choice(self.SYSTEMIC_FAILURES), True
+            return EventType.PAYMENT_FAILED.value, self.rng.choice(self.SYSTEMIC_FAILURES), True
         if bucket == "customer":
-            return EventType.PAYMENT_FAILED.value, random.choice(self.CUSTOMER_FAILURES), False
+            return EventType.PAYMENT_FAILED.value, self.rng.choice(self.CUSTOMER_FAILURES), False
         if bucket == "subscription":
-            event_type = random.choice(
+            event_type = self.rng.choice(
                 [EventType.SUBSCRIPTION_HALTED.value, EventType.SUBSCRIPTION_PENDING.value]
             )
-            return event_type, random.choice(self.SUBSCRIPTION_FAILURES), False
+            return event_type, self.rng.choice(self.SUBSCRIPTION_FAILURES), False
 
-        event_type = random.choice(
+        event_type = self.rng.choice(
             [
                 EventType.INVOICE_EXPIRED.value,
                 EventType.INVOICE_OVERDUE.value,
                 EventType.CHECKOUT_ABANDONED.value,
             ]
         )
-        return event_type, random.choice(self.INVOICE_CHECKOUT_FAILURES), False
+        return event_type, self.rng.choice(self.INVOICE_CHECKOUT_FAILURES), False
 
     def generate_batch(self) -> list[dict]:
         counts = {
@@ -341,7 +341,7 @@ class SyntheticDataGenerator:
                     }
                 )
 
-        random.shuffle(events)
+        self.rng.shuffle(events)
         return events
 
     def save_batch(self, filepath: str) -> None:
